@@ -240,8 +240,12 @@ static const char* unshield_utf16_to_utf8(Header* header, const uint16_t* utf16)
   int length = unshield_strlen_utf16(utf16);
   int buffer_size = 3 * length + 1;
   char* target = string_buffer->string = NEW(char, buffer_size);
+  /* unshield_strlen_utf16() has already advanced past the terminator,
+     so "length" counts the terminating zero as well.  Passing length + 1
+     made utf16_to_utf8() read one code unit past the end of a string that
+     was stored right at the end of the header buffer. */
   utf16_to_utf8(
-      utf16, length + 1,
+      utf16, length,
       (utf8_t*)target, buffer_size);
   return string_buffer->string;
 }

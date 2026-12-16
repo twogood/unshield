@@ -43,6 +43,9 @@ if(USE_OUR_OWN_MD5)
     target_link_libraries(libunshield PRIVATE $<TARGET_OBJECTS:md5>)
 else()
     target_link_libraries(libunshield PRIVATE OpenSSL::Crypto)
+    if(WIN32 AND NOT BUILD_SHARED_LIBS)
+        target_link_libraries(libunshield PRIVATE bcrypt)
+    endif()
 endif()
 
 install(

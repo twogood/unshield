@@ -343,7 +343,7 @@ static bool unshield_read_headers(Unshield* unshield, int version)/*{{{*/
       header->index = i;
 
       header->size = FSIZE(unshield, file);
-      if (header->size < 4)
+      if (header->size < COMMON_HEADER_SIZE)
       {
         unshield_error("Header file %i too small", i);
         FCLOSE(unshield, file);
