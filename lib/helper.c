@@ -304,7 +304,8 @@ const char* unshield_header_get_string(Header* header, uint32_t offset)
     return NULL;
   }
 
-  if (!memchr(p, 0, (size_t)available))
+  /* Terminated if any NUL follows; do not scan the string for every reference */
+  if (start >= header->string_end)
     return NULL;
 
   return unshield_get_utf8_string(header, p);

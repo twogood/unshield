@@ -31,6 +31,7 @@ struct _Header
   int       index;
   uint8_t*  data;
   size_t    size;
+  size_t    string_end; /* just after the last NUL byte in data */
   int       major_version;
 
   /* shortcuts */

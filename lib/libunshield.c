@@ -379,6 +379,12 @@ static bool unshield_header_get_file_groups(Header* header)/*{{{*/
 				header->file_groups[count++] = file_group;
 				header->file_group_count = count;
 			}
+
+      if (list.next_offset)
+      {
+        unshield_error("File group list is too long");
+        return false;
+      }
     }
   }
 
@@ -496,6 +502,10 @@ static bool unshield_read_headers(Unshield* unshield, int version)/*{{{*/
             i, header->size, bytes_read);
         goto error;
       }
+
+      header->string_end = header->size;
+      while (header->string_end > 0 && header->data[header->string_end - 1])
+        header->string_end--;
 
       if (!unshield_get_common_header(header))
       {

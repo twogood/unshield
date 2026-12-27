@@ -27,6 +27,7 @@ UnshieldComponent* unshield_component_new(Header* header, uint32_t offset)
   const size_t record_size = 4 + skip + 2 + 4;
   UnshieldComponent* self = NEW1(UnshieldComponent);
   uint8_t* p = unshield_header_get_buffer_checked(header, offset, record_size);
+  uint32_t name_offset;
   uint32_t file_group_table_offset;
   unsigned i;
 
@@ -41,8 +42,9 @@ UnshieldComponent* unshield_component_new(Header* header, uint32_t offset)
     return NULL;
   }
 
-  self->name = unshield_header_get_string(header, READ_UINT32(p)); p += 4;
-  if (!self->name)
+  name_offset = READ_UINT32(p); p += 4;
+  self->name = unshield_header_get_string(header, name_offset);
+  if (name_offset && !self->name) /* An offset of zero means that there is no name */
   {
     unshield_error("Component name (offset %08x) is out of bounds", offset);
     unshield_component_destroy(self);
@@ -78,9 +80,9 @@ UnshieldComponent* unshield_component_new(Header* header, uint32_t offset)
 
   for (i = 0; i < self->file_group_count; i++)
   {
-    self->file_group_names[i] = unshield_header_get_string(header, READ_UINT32(p)); 
-    p += 4;
-    if (!self->file_group_names[i])
+    name_offset = READ_UINT32(p); p += 4;
+    self->file_group_names[i] = unshield_header_get_string(header, name_offset);
+    if (name_offset && !self->file_group_names[i])
     {
       unshield_error("File group name (component offset %08x) is out of bounds", offset);
       unshield_component_destroy(self);
