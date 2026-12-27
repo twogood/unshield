@@ -1088,7 +1088,7 @@ static uint8_t* find_bytes(
       return (uint8_t*)p;
 
     ++p;
-    --buffer_left;
+    buffer_left = bufferSize - (p - buffer);
   }
 
   return NULL;

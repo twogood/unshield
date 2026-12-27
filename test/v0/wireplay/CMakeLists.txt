@@ -46,9 +46,4 @@ set_tests_properties(wireplay_cleanup PROPERTIES FIXTURES_CLEANUP wireplay_Clean
 set_tests_properties(wireplay_old_compression wireplay_new_compression PROPERTIES FIXTURES_REQUIRED "wireplay_Extract;wireplay_CleanUp")
 
 set_tests_properties(wireplay_old_compression PROPERTIES FIXTURES_SETUP wireplay_Unshield)
-if(MSVC)
-    # Enable tests after https://github.com/twogood/unshield/issues/229 has been fixed.
-    set_tests_properties(wireplay_old_compression PROPERTIES DISABLED True)
-    set_tests_properties(wireplay_hashes_match PROPERTIES DISABLED True)
-endif()
 set_tests_properties(wireplay_hashes_match PROPERTIES FIXTURES_REQUIRED "wireplay_Extract;wireplay_Unshield;wireplay_CleanUp")
