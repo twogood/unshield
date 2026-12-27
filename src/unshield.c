@@ -364,6 +364,59 @@ static bool handle_parameters(
 	return true;
 }
 
+/**
+  Check that a path does not lead out of the directory that it is relative to.
+
+  Windows ignores dots and spaces at the end of a name, so there "..", ".. "
+  and "..." can all mean the parent directory.
+ */
+static bool is_path_safe(const char* path)
+{
+  int depth = 0;
+
+  while (*path)
+  {
+    size_t length = strcspn(path, "/\\");
+    size_t dots = strspn(path, ". ");
+
+    if (length >= 2 && dots >= length && path[0] == '.' && path[1] == '.')
+    {
+      if (--depth < 0)
+        return false;
+    }
+    else if (length > 0 && dots < length)
+      depth++;
+
+    path += length;
+    if (*path)
+      path++;
+  }
+
+  return true;
+}
+
+/** Skip as many directories as there are in the output directory, which the user has chosen */
+static const char* skip_output_directory(const char* path)
+{
+  const char* p;
+
+  for (p = output_directory; *p; p++)
+    if (*p == '/')
+      path = strchr(path, '/') + 1;
+
+  return strchr(path, '/') + 1;
+}
+
+static bool check_path(const char* path)
+{
+  if (is_path_safe(skip_output_directory(path)))
+    return true;
+
+  fprintf(stderr, "\n\nExtraction failed.\n");
+  fprintf(stderr, "Possible directory traversal attack for: %s\n\n", path);
+  return false;
+}
+
 #ifdef __GLIBC__
 /** Both are absolute paths, as returned by realpath() */
 static bool is_inside_directory(const char* path, const char* directory)
@@ -500,6 +553,12 @@ static bool extract_file(Unshield* unshield, const char* prefix, int index)
     strcat(dirname, "/");
 #endif
 
+  if (!check_path(dirname))
+  {
+    success = false;
+    goto exit;
+  }
+
   make_sure_directory_exists(dirname);
 
   snprintf(filename, path_max, "%s%s", 
@@ -524,6 +583,12 @@ static bool extract_file(Unshield* unshield, const char* prefix, int index)
     goto exit;
   }
 #endif
+
+  if (!check_path(filename))
+  {
+    success = false;
+    goto exit;
+  }
 
 #ifdef __GLIBC__
 #pragma GCC diagnostic push
