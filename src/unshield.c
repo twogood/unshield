@@ -363,9 +363,23 @@ static bool handle_parameters(
 	return true;
 }
 
+#ifdef __GLIBC__
+/** Both are absolute paths, as returned by realpath() */
+static bool is_inside_directory(const char* path, const char* directory)
+{
+  size_t length = strlen(directory);
+
+  if (length > 0 && directory[length - 1] == '/') /* the root directory */
+    length--;
+
+  return strncmp(path, directory, length) == 0 && path[length] == '/';
+}
+#endif
+
 static bool extract_file(Unshield* unshield, const char* prefix, int index)
 {
   bool success = false;
+  bool may_exist = false; /* the output file, partially written */
   char* dirname;
   char* filename;
   char* p;
@@ -517,9 +531,7 @@ static bool extract_file(Unshield* unshield, const char* prefix, int index)
   realpath(output_directory, real_output_directory);
   realpath(filename, real_filename);
 #pragma GCC diagnostic pop
-  if (real_filename == NULL || strncmp(real_filename,
-                                       real_output_directory,
-                                       strlen(real_output_directory)) != 0)
+  if (!is_inside_directory(real_filename, real_output_directory))
   {
     fprintf(stderr, "\n\nExtraction failed.\n");
     fprintf(stderr, "Error: %s (%d).\n", strerror(errno), errno);
@@ -531,6 +543,7 @@ static bool extract_file(Unshield* unshield, const char* prefix, int index)
 #endif
 
   printf("  extracting: %s\n", filename);
+  may_exist = true;
   switch (format)
   {
     case FORMAT_AUTO: /* already resolved */
@@ -551,7 +564,8 @@ exit:
     fprintf(stderr, "Failed to extract file '%s'.%s\n",
         unshield_file_name(unshield, index),
         (log_level < 3) ? "Run unshield again with -D 3 for more information." : "");
-    unlink(filename);
+    if (may_exist) /* never remove a file that we refused to write */
+      unlink(filename);
     exit_status = 1;
   }
   free(real_filename);
