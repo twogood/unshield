@@ -153,18 +153,16 @@ See `unshield -h` or the [manual page](man/unshield.1) for more options.
 
 ### Troubleshooting extraction failures
 
-If extraction fails, enable debug logging with `-D 3`:
+First check that you have the latest version. Compare the output of
+`unshield -V` with the
+[latest release](https://github.com/twogood/unshield/releases/latest). If your
+package manager has an older version, you can
+[build from source](#build-from-source).
+
+If extraction still fails, enable debug logging with `-D 3`:
 
 ``` sh
 unshield -D 3 -d extracted-debug x data1.cab
-```
-
-Some older InstallShield cabinets use an older compression format. Unshield
-normally detects this (version 1.7.0 and later). If detection fails, select it
-with `-O`:
-
-``` sh
-unshield -O -d extracted-old x data1.cab
 ```
 
 Use a new output directory for each attempt. An unsuccessful extraction
@@ -172,11 +170,10 @@ can still leave successfully extracted files behind; their presence alone
 does not mean that the whole cabinet was extracted. Check the exit status
 and any reported errors.
 
-`-O` selects a compression method, not a general repair mode for damaged
-or unsupported cabinets. If extraction still fails, include the Unshield
-version (`unshield -V`), command used and relevant `-D 3` diagnostics when
-reporting the problem. Review logs for private paths or other sensitive
-information before sharing them.
+If the latest version cannot extract your cabinet,
+[report the problem](https://github.com/twogood/unshield/issues). Include the
+Unshield version, the command used and relevant `-D 3` diagnostics. Review logs
+for private paths or other sensitive information before sharing them.
 
 
 Untrusted input
