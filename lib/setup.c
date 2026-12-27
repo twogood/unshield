@@ -277,8 +277,14 @@ static int read_list(UnshieldSetup* self, void* file, uint64_t offset, unsigned 
 
     offset += position;
 
+    if (size > MAX_SIZE)
+    {
+      unshield_error("%s: %s has a size of %s bytes, which is not supported", self->filename, path, size_text);
+      return (int)count + 1;
+    }
+
     /* This also works for files that are too large for ftell() */
-    if (size > MAX_SIZE || (size && 1 != read_at(self, file, offset + size - 1, buffer, 1)))
+    if (size && 1 != read_at(self, file, offset + size - 1, buffer, 1))
     {
       unshield_error("%s: %s should have %s bytes but the file ends before that. It may be truncated.",
           self->filename, path, size_text);

@@ -497,7 +497,11 @@ next_volume:
   else
     reader->volume_bytes_left = volume_bytes_left_expanded;
 
-  unshield_fseek(reader->unshield, reader->volume_file, data_offset, SEEK_SET);
+  if (0 != unshield_fseek(reader->unshield, reader->volume_file, data_offset, SEEK_SET))
+  {
+    unshield_error("Failed to find the data of file %i in volume %i", reader->index, volume);
+    goto exit;
+  }
 
   reader->volume = volume;
   success = true;

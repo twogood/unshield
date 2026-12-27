@@ -291,6 +291,12 @@ int main(void)
     check_opens(true);
     add_file("\xe8\\", "data1.hdr", header, sizeof(header));
     check_opens(false);
+
+    /* One directory name is the start of the other. */
+    start_installer(use_wide, 2);
+    add_file("a\\", "data1.hdr", header, sizeof(header));
+    add_file("a\\b\\", "data1.hdr", header, sizeof(header));
+    check_opens(false);
   }
 
   /* The count in a UTF-16 list limits it. */
