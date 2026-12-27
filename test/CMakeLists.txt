@@ -16,6 +16,13 @@ add_test(NAME file_groups COMMAND test_file_groups
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/file_groups)
 set_property(TEST file_groups PROPERTY ENVIRONMENT_MODIFICATION PATH=path_list_append:$<TARGET_RUNTIME_DLL_DIRS:test_file_groups>)
 
+add_executable(test_file_entries file_entries.c)
+target_link_libraries(test_file_entries PRIVATE libunshield)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/file_entries)
+add_test(NAME file_entries COMMAND test_file_entries
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/file_entries)
+set_property(TEST file_entries PROPERTY ENVIRONMENT_MODIFICATION PATH=path_list_append:$<TARGET_RUNTIME_DLL_DIRS:test_file_entries>)
+
 add_executable(test_setup_exe setup_exe.c)
 target_link_libraries(test_setup_exe PRIVATE libunshield)
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/setup_exe)

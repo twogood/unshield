@@ -687,6 +687,24 @@ static bool should_process_file(Unshield* unshield, int index)
   return false;
 }
 
+/** Check if a file should be used, and report it if its entry in the header is damaged */
+static bool is_file_usable(Unshield* unshield, int index)
+{
+  if (index < 0 || index >= unshield_file_count(unshield))
+    return false;
+
+  if (unshield_file_is_valid(unshield, index))
+    return true;
+
+  if (!unshield_file_name(unshield, index)) /* unused entries do have a name */
+  {
+    fprintf(stderr, "The header entry of file %i is damaged\n", index);
+    exit_status = 1;
+  }
+
+  return false;
+}
+
 static int extract_helper(Unshield* unshield, const char* prefix, int first, int last)/*{{{*/
 {
   int i;
@@ -694,7 +712,7 @@ static int extract_helper(Unshield* unshield, const char* prefix, int first, int
   
   for (i = first; i <= last; i++)
   {
-    if (unshield_file_is_valid(unshield, i) 
+    if (is_file_usable(unshield, i) 
         && should_process_file(unshield, i) 
         && extract_file(unshield, prefix, i))
       count++;
@@ -741,7 +759,7 @@ static int test_helper(Unshield* unshield, const char* prefix, int first, int la
   
   for (i = first; i <= last; i++)
   {
-    if (unshield_file_is_valid(unshield, i) && test_file(unshield, i))
+    if (is_file_usable(unshield, i) && test_file(unshield, i))
       count++;
   }
 
@@ -795,7 +813,7 @@ static int list_files_helper(Unshield* unshield, const char* prefix, int first, 
 
   for (i = first; i <= last; i++)
   {
-    if (unshield_file_is_valid(unshield, i) && should_process_file(unshield, i))
+    if (is_file_usable(unshield, i) && should_process_file(unshield, i))
     {
       bool has_prefix = prefix && prefix[0];
       const char* directory = unshield_directory_name(unshield, unshield_file_directory(unshield, i));
