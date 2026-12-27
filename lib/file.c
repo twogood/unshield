@@ -1097,6 +1097,8 @@ static ChunkFormat unshield_detect_chunk_format(Unshield* unshield, FILE* file, 
 {
   uint8_t tail[sizeof(END_OF_CHUNK)];
   long position = 0;
+  bool is_new;
+  bool is_old;
 
   while (position < size)
   {
@@ -1114,15 +1116,19 @@ static ChunkFormat unshield_detect_chunk_format(Unshield* unshield, FILE* file, 
     position += (long)sizeof(p) + chunk_size;
   }
 
-  if (position == size)
-    return CHUNKS_NEW;
+  is_new = position == size;
 
   if (size < (long)sizeof(tail) ||
       unshield_fseek(unshield, file, offset + size - (long)sizeof(tail), SEEK_SET) != 0 ||
       sizeof(tail) != unshield_fread(unshield, tail, 1, sizeof(tail), file))
+    return is_new ? CHUNKS_NEW : CHUNKS_UNKNOWN;
+
+  is_old = memcmp(tail, END_OF_CHUNK, sizeof(tail)) == 0;
+
+  if (is_new == is_old)
     return CHUNKS_UNKNOWN;
 
-  return memcmp(tail, END_OF_CHUNK, sizeof(tail)) == 0 ? CHUNKS_OLD : CHUNKS_UNKNOWN;
+  return is_old ? CHUNKS_OLD : CHUNKS_NEW;
 }/*}}}*/
 
 bool unshield_is_old_compression(Unshield* unshield)/*{{{*/
@@ -1143,20 +1149,20 @@ bool unshield_is_old_compression(Unshield* unshield)/*{{{*/
     long long volume_size;
     FileDescriptor* fd = unshield_get_file_descriptor(unshield, i);
 
-    if (!fd || !(fd->flags & UNSHIELD_FILE_COMPRESSED) ||
-        (fd->flags & (UNSHIELD_FILE_SPLIT | UNSHIELD_FILE_INVALID)) ||
-        (fd->link_flags & LINK_PREV) || !fd->data_offset || !fd->compressed_size)
+    if (!fd || (fd->flags & (UNSHIELD_FILE_SPLIT | UNSHIELD_FILE_INVALID)) ||
+        (fd->link_flags & LINK_PREV) || !fd->data_offset || !fd->expanded_size)
       continue;
 
     reader = unshield_reader_create(unshield, i, fd);
     if (!reader)
-      return false; /* missing volume: extraction will report it */
+      continue; /* missing volume: extraction will report it */
 
     volume_size = unshield_fsize(unshield, reader->volume_file);
     if (volume_size == (long long)fd->data_offset)
       external = true;
     /* Opening the volume can reveal that the file is split. */
-    else if (!(fd->flags & UNSHIELD_FILE_SPLIT) && volume_size <= LONG_MAX &&
+    else if ((fd->flags & UNSHIELD_FILE_COMPRESSED) && !(fd->flags & UNSHIELD_FILE_SPLIT) &&
+        fd->compressed_size && volume_size <= LONG_MAX &&
         (long long)fd->data_offset < volume_size &&
         (long long)fd->compressed_size <= volume_size - (long long)fd->data_offset)
       format = unshield_detect_chunk_format(unshield, reader->volume_file,
@@ -1183,6 +1189,7 @@ static uint8_t* find_bytes(
   size_t buffer_left = bufferSize;
   while ((p = memchr(p, pattern[0], buffer_left)) != NULL)
   {
+    buffer_left = bufferSize - (p - buffer);
     if (patternSize > buffer_left)
       break;
 
@@ -1190,7 +1197,7 @@ static uint8_t* find_bytes(
       return (uint8_t*)p;
 
     ++p;
-    buffer_left = bufferSize - (p - buffer);
+    --buffer_left;
   }
 
   return NULL;
