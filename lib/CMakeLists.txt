@@ -15,6 +15,7 @@ set(LIBUNSHIELD_SOURCES
     helper.c
     libunshield.c
     log.c
+    setup.c
 )
 
 add_library(libunshield ${LIBUNSHIELD_HEADERS} ${LIBUNSHIELD_SOURCES})

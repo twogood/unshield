@@ -614,6 +614,12 @@ Unshield* unshield_open2_force_version(const char* filename, int version, const 
     goto error;
   }
 
+  if (!unshield_setup_detect(unshield, filename))
+  {
+    unshield_error("Failed to read the installer %s", filename);
+    goto error;
+  }
+
   if (!unshield_read_headers(unshield, version))
   {
     unshield_error("Failed to read header files");
@@ -644,6 +650,7 @@ void unshield_close(Unshield* unshield)/*{{{*/
     }
 
     FREE(unshield->filename_pattern);
+    unshield_setup_destroy(unshield->setup);
     free(unshield);
   }
 }/*}}}*/

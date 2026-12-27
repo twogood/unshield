@@ -83,6 +83,9 @@ static char* get_filename(Unshield* unshield, int index, const char* suffix) {
 
 FILE* unshield_fopen_for_reading(Unshield* unshield, int index, const char* suffix)
 {
+  if (unshield && unshield->setup)
+    return unshield_setup_fopen_for_reading(unshield->setup, index, suffix);
+
   if (unshield && unshield->filename_pattern)
   {
     FILE* result = NULL;
