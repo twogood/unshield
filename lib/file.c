@@ -7,6 +7,7 @@
 #endif
 #include "cabfile.h"
 #include "log.h"
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -606,9 +607,7 @@ exit:
 }/*}}}*/
 
 int copy_file(Unshield* unshield, FILE* infile, FILE* outfile) {
-#define SIZE (1024*1024)
-
-    char buffer[SIZE];
+    char buffer[16*1024]; /* keep it small, the default stack is only 1 MB with MSVC */
     size_t bytes;
 
     while (0 < (bytes = unshield_fread(unshield, buffer, 1, sizeof(buffer), infile)))
@@ -661,6 +660,12 @@ static UnshieldReader* unshield_reader_create_external(/*{{{*/
         if (diff > 0) {
             diff = MIN(sizeof(END_OF_CHUNK), diff);
             temporary_file = tmpfile();
+            if (!temporary_file)
+            {
+                unshield_error("Failed to create temporary file");
+                FCLOSE(unshield, reader->volume_file);
+                goto exit;
+            }
             copy_file(reader->unshield, reader->volume_file, temporary_file);
             fwrite(END_OF_CHUNK + sizeof(END_OF_CHUNK) - diff, 1, diff, temporary_file);
             fseek(temporary_file, 0, SEEK_SET);
@@ -1075,6 +1080,109 @@ exit:
   return success;
 }
 
+/*
+ * Look at how the data of one file is divided into chunks.
+ *
+ * New compression: each chunk is preceded by its size in two bytes, so
+ * following the sizes ends exactly at the end of the data.
+ * Old compression: there are no sizes, but each chunk, and thus the data, ends
+ * with END_OF_CHUNK.
+ */
+typedef enum
+{
+  CHUNKS_UNKNOWN,
+  CHUNKS_NEW,
+  CHUNKS_OLD
+} ChunkFormat;
+
+static ChunkFormat unshield_detect_chunk_format(Unshield* unshield, FILE* file, long offset, long size)/*{{{*/
+{
+  uint8_t tail[sizeof(END_OF_CHUNK)];
+  long position = 0;
+  bool is_new;
+  bool is_old;
+
+  while (position < size)
+  {
+    uint8_t p[2];
+    uint16_t chunk_size;
+
+    if (unshield_fseek(unshield, file, offset + position, SEEK_SET) != 0 ||
+        sizeof(p) != unshield_fread(unshield, p, 1, sizeof(p), file))
+      return CHUNKS_UNKNOWN;
+
+    chunk_size = READ_UINT16(p);
+    if (chunk_size == 0)
+      break;
+
+    position += (long)sizeof(p) + chunk_size;
+  }
+
+  is_new = position == size;
+
+  if (size < (long)sizeof(tail) ||
+      unshield_fseek(unshield, file, offset + size - (long)sizeof(tail), SEEK_SET) != 0 ||
+      sizeof(tail) != unshield_fread(unshield, tail, 1, sizeof(tail), file))
+    return is_new ? CHUNKS_NEW : CHUNKS_UNKNOWN;
+
+  is_old = memcmp(tail, END_OF_CHUNK, sizeof(tail)) == 0;
+
+  if (is_new == is_old)
+    return CHUNKS_UNKNOWN;
+
+  return is_old ? CHUNKS_OLD : CHUNKS_NEW;
+}/*}}}*/
+
+bool unshield_is_old_compression(Unshield* unshield)/*{{{*/
+{
+  int i;
+  int count;
+  bool external = false;
+
+  if (!unshield || !unshield->header_list || unshield->header_list->major_version > 5)
+    return false;
+
+  count = unshield_file_count(unshield);
+
+  for (i = 0; i < count; i++)
+  {
+    ChunkFormat format = CHUNKS_UNKNOWN;
+    UnshieldReader* reader;
+    long long volume_size;
+    FileDescriptor* fd = unshield_get_file_descriptor(unshield, i);
+
+    if (!fd || (fd->flags & (UNSHIELD_FILE_SPLIT | UNSHIELD_FILE_INVALID)) ||
+        (fd->link_flags & LINK_PREV) || !fd->data_offset || !fd->expanded_size)
+      continue;
+
+    reader = unshield_reader_create(unshield, i, fd);
+    if (!reader)
+      continue; /* missing volume: extraction will report it */
+
+    volume_size = unshield_fsize(unshield, reader->volume_file);
+    if (volume_size == (long long)fd->data_offset)
+      external = true;
+    /* Opening the volume can reveal that the file is split. */
+    else if ((fd->flags & UNSHIELD_FILE_COMPRESSED) && !(fd->flags & UNSHIELD_FILE_SPLIT) &&
+        fd->compressed_size && volume_size <= LONG_MAX &&
+        (long long)fd->data_offset < volume_size &&
+        (long long)fd->compressed_size <= volume_size - (long long)fd->data_offset)
+      format = unshield_detect_chunk_format(unshield, reader->volume_file,
+          (long)fd->data_offset, (long)fd->compressed_size);
+
+    unshield_reader_destroy(reader);
+
+    if (format != CHUNKS_UNKNOWN)
+    {
+      unshield_trace("File %i uses %s compression", i, format == CHUNKS_OLD ? "old" : "new");
+      return format == CHUNKS_OLD;
+    }
+  }
+
+  /* Only unshield_file_save_old() can read files stored outside the cabinet. */
+  return external;
+}/*}}}*/
+
 static uint8_t* find_bytes(
     const uint8_t* buffer, size_t bufferSize, 
     const uint8_t* pattern, size_t patternSize)
@@ -1083,6 +1191,7 @@ static uint8_t* find_bytes(
   size_t buffer_left = bufferSize;
   while ((p = memchr(p, pattern[0], buffer_left)) != NULL)
   {
+    buffer_left = bufferSize - (p - buffer);
     if (patternSize > buffer_left)
       break;
 

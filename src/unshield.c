@@ -55,6 +55,7 @@ typedef enum
 
 typedef enum
 {
+  FORMAT_AUTO,
   FORMAT_NEW,
   FORMAT_OLD,
   FORMAT_RAW
@@ -71,7 +72,7 @@ static bool raw_filename              = false;
 static ACTION action                  = ACTION_EXTRACT;
 static int log_level                  = UNSHIELD_LOG_LEVEL_LOWEST;
 static int exit_status                = 0;
-static FORMAT format                  = FORMAT_NEW;
+static FORMAT format                  = FORMAT_AUTO;
 static int is_version                 = -1;
 static const char* cab_file_name      = NULL;
 static char* const* path_names        = NULL;
@@ -208,7 +209,7 @@ static void show_usage(const char* name)
       "\t-e ENCODING   Convert filename character encoding to local codepage from ENCODING (implicitly sets -R)\n"
       "\t-j            Junk paths (do not make directories)\n"
       "\t-L            Make file and directory names lowercase\n"
-      "\t-O            Use old compression\n"
+      "\t-O            Use old compression (normally detected automatically)\n"
       "\t-r            Save raw data (do not decompress)\n"
       "\t-R            Don't do any conversion to file and directory names when extracting\n"
       "\t-V --version  Print copyright and version information\n"
@@ -532,6 +533,7 @@ static bool extract_file(Unshield* unshield, const char* prefix, int index)
   printf("  extracting: %s\n", filename);
   switch (format)
   {
+    case FORMAT_AUTO: /* already resolved */
     case FORMAT_NEW:
       success = unshield_file_save(unshield, index, filename);
       break;
@@ -604,6 +606,7 @@ static bool test_file(Unshield* unshield, int index)
 
     switch (format)
     {
+        case FORMAT_AUTO: /* already resolved */
         case FORMAT_NEW:
             success = unshield_file_save(unshield, index, NULL);
             break;
@@ -784,6 +787,9 @@ int main(int argc, char* const argv[])
     }
   }
 #endif
+
+  if (format == FORMAT_AUTO && (action == ACTION_EXTRACT || action == ACTION_TEST))
+    format = unshield_is_old_compression(unshield) ? FORMAT_OLD : FORMAT_NEW;
 
   printf("Cabinet: %s\n", cab_file_name);
 

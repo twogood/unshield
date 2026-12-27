@@ -38,8 +38,6 @@ set_property(TEST baldurs_gate_old_compression PROPERTY ENVIRONMENT_MODIFICATION
 set_tests_properties(baldurs_gate_new_compression baldurs_gate_old_compression baldurs_gate_hashes_match PROPERTIES LABELS baldurs_gate)
 
 set_tests_properties(baldurs_gate_old_compression PROPERTIES WILL_FAIL True)
-# Enable test after https://github.com/twogood/unshield/issues/156 has been fixed.
-set_tests_properties(baldurs_gate_old_compression PROPERTIES DISABLED True)
 
 set_tests_properties(baldurs_gate_extract_test_data PROPERTIES DEPENDS baldurs_gate_create_tests_dir)
 set_tests_properties(baldurs_gate_create_tests_dir baldurs_gate_extract_test_data PROPERTIES FIXTURES_SETUP baldurs_gate_Extract)
