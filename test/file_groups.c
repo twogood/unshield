@@ -27,6 +27,34 @@ static void put32(uint8_t* p, uint32_t value)
     p[i] = (uint8_t)(value >> (8 * i));
 }
 
+/* Changes the descriptor before it is written */
+static void (*change)(uint8_t* descriptor);
+
+static void no_names(uint8_t* descriptor)
+{
+  memset(descriptor + GROUPS, 0, MAX_GROUPS * 4);
+  put32(descriptor + COMPONENT, 0);
+  put32(descriptor + 0x3e, GROUPS);          /* file group list */
+  put32(descriptor + GROUPS + 4, GROUPS + 16); /* descriptor, all zero */
+}
+
+static void cyclic_groups(uint8_t* descriptor)
+{
+  no_names(descriptor);
+  put32(descriptor + GROUPS + 8, GROUPS);
+}
+
+static void cyclic_components(uint8_t* descriptor)
+{
+  put32(descriptor + LIST + 8, LIST);
+}
+
+static void unterminated_name(uint8_t* descriptor)
+{
+  memset(descriptor + GROUPS, 'a', MAX_GROUPS * 4);
+  put32(descriptor + COMPONENT, GROUPS);
+}
+
 /* A header with one component, which has the given number of file groups.
    The file ends after the given number of file group table entries. */
 static Unshield* open_header(unsigned version, unsigned skip, unsigned groups, unsigned entries)
@@ -53,6 +81,9 @@ static Unshield* open_header(unsigned version, unsigned skip, unsigned groups, u
   put32(descriptor + COMPONENT + 4 + skip + 2, GROUPS);
   for (unsigned i = 0; i < entries; ++i)
     put32(descriptor + GROUPS + i * 4, NAME);
+
+  if (change)
+    change(descriptor);
 
   file = fopen("data1.cab", "wb");
   CHECK(file != NULL);
@@ -83,6 +114,27 @@ int main(void)
         CHECK(open_header(formats[f].version, formats[f].skip, counts[i], counts[i] - 1) == NULL);
     }
     CHECK(open_header(formats[f].version, formats[f].skip, 0xffff, 10) == NULL);
+
+    {
+      Unshield* unshield;
+
+      change = no_names;
+      unshield = open_header(formats[f].version, formats[f].skip, 0, MAX_GROUPS);
+      CHECK(unshield != NULL);
+      CHECK(unshield_component_name(unshield, 0) == NULL);
+      CHECK(unshield_file_group_count(unshield) == 1);
+      CHECK(unshield_file_group_name(unshield, 0) == NULL);
+      CHECK(unshield_file_group_find(unshield, "name") == NULL);
+      unshield_close(unshield);
+
+      change = cyclic_groups;
+      CHECK(open_header(formats[f].version, formats[f].skip, 0, MAX_GROUPS) == NULL);
+      change = cyclic_components;
+      CHECK(open_header(formats[f].version, formats[f].skip, 0, MAX_GROUPS) == NULL);
+      change = unterminated_name;
+      CHECK(open_header(formats[f].version, formats[f].skip, 0, MAX_GROUPS) == NULL);
+      change = NULL;
+    }
   }
 
   CHECK(remove("data1.cab") == 0);

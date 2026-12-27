@@ -654,7 +654,8 @@ static bool list_components(Unshield* unshield)
   
   for (i = 0; i < count; i++)
   {
-    printf("%s\n", unshield_component_name(unshield, i));
+    const char* name = unshield_component_name(unshield, i);
+    printf("%s\n", name ? name : "");
   }
 
   printf("-------\n%i components\n", count);
@@ -673,7 +674,8 @@ static bool list_file_groups(Unshield* unshield)
   
   for (i = 0; i < count; i++)
   {
-    printf("%s\n", unshield_file_group_name(unshield, i));
+    const char* name = unshield_file_group_name(unshield, i);
+    printf("%s\n", name ? name : "");
   }
 
   printf("-------\n%i file groups\n", count);
@@ -689,36 +691,27 @@ static int list_files_helper(Unshield* unshield, const char* prefix, int first, 
 
   for (i = first; i <= last; i++)
   {
-    char dirname[4096];
-
     if (unshield_file_is_valid(unshield, i) && should_process_file(unshield, i))
     {
+      bool has_prefix = prefix && prefix[0];
+      const char* directory = unshield_directory_name(unshield, unshield_file_directory(unshield, i));
+      const char* file_name = unshield_file_name(unshield, i);
+      size_t length;
+      bool has_separator;
+
       valid_count++;
 
-      if (prefix && prefix[0])
-      {
-        strcpy(dirname, prefix);
-        strcat(dirname, "\\");
-      }
-      else
-        dirname[0] = '\0';
+      if (!directory)
+        directory = "";
 
-      strcat(dirname,
-          unshield_directory_name(unshield, unshield_file_directory(unshield, i)));
+      length = strlen(directory);
+      has_separator = length ? '\\' == directory[length - 1] : has_prefix;
 
-#if 0
-      for (p = dirname + strlen(output_directory); *p != '\0'; p++)
-        if ('\\' == *p)
-          *p = '/';
-#endif
-
-      if (dirname[strlen(dirname)-1] != '\\')
-        strcat(dirname, "\\");
-
-      printf(" %8" SIZE_FORMAT "  %s%s\n",
+      printf(" %8" SIZE_FORMAT "  %s%s%s%s%s\n",
           unshield_file_size(unshield, i),
-          dirname,
-          unshield_file_name(unshield, i)); 
+          has_prefix ? prefix : "", has_prefix ? "\\" : "",
+          directory, has_separator ? "" : "\\",
+          file_name ? file_name : "");
     }
   }
 
