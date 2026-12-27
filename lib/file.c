@@ -1144,7 +1144,7 @@ bool unshield_is_old_compression(Unshield* unshield)/*{{{*/
     FileDescriptor* fd = unshield_get_file_descriptor(unshield, i);
 
     if (!fd || !(fd->flags & UNSHIELD_FILE_COMPRESSED) ||
-        (fd->flags & (UNSHIELD_FILE_SPLIT | UNSHIELD_FILE_OBFUSCATED | UNSHIELD_FILE_INVALID)) ||
+        (fd->flags & (UNSHIELD_FILE_SPLIT | UNSHIELD_FILE_INVALID)) ||
         (fd->link_flags & LINK_PREV) || !fd->data_offset || !fd->compressed_size)
       continue;
 
