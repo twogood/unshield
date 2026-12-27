@@ -603,14 +603,16 @@ static bool is_file_usable(Unshield* unshield, int index)
   if (index < 0 || index >= unshield_file_count(unshield))
     return false;
 
-  if (!unshield_file_name(unshield, index))
+  if (unshield_file_is_valid(unshield, index))
+    return true;
+
+  if (!unshield_file_name(unshield, index)) /* unused entries do have a name */
   {
     fprintf(stderr, "The header entry of file %i is damaged\n", index);
     exit_status = 1;
-    return false;
   }
 
-  return unshield_file_is_valid(unshield, index);
+  return false;
 }
 
 static int extract_helper(Unshield* unshield, const char* prefix, int first, int last)/*{{{*/

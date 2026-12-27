@@ -16,10 +16,11 @@ enum
   DIRECTORY  = 16,     /* these are from the file table */
   NAME       = 24,
   ENTRY      = 40,
-  SIZE       = DESCRIPTOR + FILE_TABLE + ENTRY + 0x57
+  SIZE       = DESCRIPTOR + FILE_TABLE + ENTRY + 0x57,
+  FILES      = 3       /* for the test of linked files */
 };
 
-static uint8_t header[SIZE];
+static uint8_t header[SIZE + (FILES - 1) * 0x57];
 static uint8_t* const descriptor = header + DESCRIPTOR;
 static uint8_t* const table = header + DESCRIPTOR + FILE_TABLE;
 static uint8_t* const entry = header + DESCRIPTOR + FILE_TABLE + ENTRY;
@@ -53,7 +54,7 @@ static uint8_t* make_header(int version)
   return name;
 }
 
-static Unshield* open_header(size_t size)
+static Unshield* open_header_with(size_t size, int count)
 {
   Unshield* unshield;
   FILE* file = fopen("data1.cab", "wb");
@@ -63,8 +64,13 @@ static Unshield* open_header(size_t size)
   CHECK(fclose(file) == 0);
   unshield = unshield_open("data1.cab");
   CHECK(unshield != NULL);
-  CHECK(unshield_file_count(unshield) == 1);
+  CHECK(unshield_file_count(unshield) == count);
   return unshield;
+}
+
+static Unshield* open_header(size_t size)
+{
+  return open_header_with(size, 1);
 }
 
 static void check_damaged(size_t size)
@@ -132,6 +138,32 @@ int main(void)
     CHECK(!unshield_file_save_raw(unshield, 0, "output"));
     unshield_close(unshield);
   }
+
+  /* An empty file 0, and links from 2 to 1 to 0. A damaged file 1 breaks the chain. */
+  for (int damaged = 0; damaged < 2; ++damaged)
+  {
+    Unshield* unshield;
+
+    make_header(6);
+    put32(descriptor + 0x18, 0);
+    put32(descriptor + 0x28, FILES);
+    put32(entry + 0x12, 20);
+    entry[0x55] = 1; /* volume */
+    for (int i = 1; i < FILES; ++i)
+    {
+      memcpy(entry + i * 0x57, entry, 0x57);
+      put32(entry + i * 0x57 + 0x4c, (uint32_t)i - 1);
+      entry[i * 0x57 + 0x54] = 1;
+    }
+    if (damaged)
+      entry[0x57] = UNSHIELD_FILE_INVALID;
+
+    unshield = open_header_with(sizeof(header), FILES);
+    CHECK(unshield_file_save_raw(unshield, 0, "output"));
+    CHECK(unshield_file_save_raw(unshield, 2, "output") == !damaged);
+    unshield_close(unshield);
+  }
+  CHECK(remove("output") == 0);
 
   CHECK(remove("data1.cab") == 0);
   return EXIT_SUCCESS;

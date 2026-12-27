@@ -201,6 +201,9 @@ static int unshield_get_first_link(Unshield* unshield, int index)
     if (!fd)
       return -1;
 
+    if ((fd->flags & UNSHIELD_FILE_INVALID) || 0 == fd->data_offset)
+      return -1;
+
     if (!(fd->link_flags & LINK_PREV))
       return current;
 
@@ -234,19 +237,30 @@ const char* unshield_file_name (Unshield* unshield, int index)/*{{{*/
     Header* header = unshield->header_list;
 
     uint64_t offset = (uint64_t)header->cab.file_table_offset + fd->name_offset;
-    const char* name = offset <= UINT32_MAX ? unshield_header_get_string(header, (uint32_t)offset) : NULL;
 
-    if (!name && !is_used(fd))
-      return "";
+    /* Keep it: each conversion from UTF-16 uses memory until the header is closed */
+    if (!fd->name && offset <= UINT32_MAX)
+      fd->name = unshield_header_get_string(header, (uint32_t)offset);
 
-    if (!name)
+    if (!fd->name)
+    {
+      if (!is_used(fd))
+        return "";
       unshield_error("Name of file %i is outside the header", index);
-    return name;
+    }
+
+    return fd->name;
   }
     
   unshield_warning("Failed to get file descriptor %i", index);
   return NULL;
 }/*}}}*/
+
+static const char* get_name_for_message(Unshield* unshield, int index)
+{
+  const char* name = unshield_file_name(unshield, index);
+  return name ? name : "damaged name";
+}
 
 bool unshield_file_is_valid(Unshield* unshield, int index)
 {
@@ -617,7 +631,7 @@ static bool unshield_reader_read(UnshieldReader* reader, void* buffer, size_t si
     {
       unshield_error("Failed to read 0x%08x bytes of file %i (%s) from volume %i. Current offset = 0x%08x",
           bytes_to_read, reader->index, 
-          unshield_file_name(reader->unshield, reader->index), reader->volume,
+          get_name_for_message(reader->unshield, reader->index), reader->volume,
           unshield_ftell(reader->unshield, reader->volume_file));
       goto exit;
     }
@@ -887,7 +901,7 @@ bool unshield_file_save (Unshield* unshield, int index, const char* filename)/*{
       if (!unshield_reader_read(reader, bytes_to_read_bytes, sizeof(bytes_to_read_bytes)))
       {
         unshield_error("Failed to read %i bytes of file %i (%s) from input cabinet file %i",
-            sizeof(bytes_to_read_bytes), index, unshield_file_name(unshield, index), file_descriptor->volume);
+            sizeof(bytes_to_read_bytes), index, get_name_for_message(unshield, index), file_descriptor->volume);
         goto exit;
       }
 
@@ -903,7 +917,7 @@ bool unshield_file_save (Unshield* unshield, int index, const char* filename)/*{
       {
 #if VERBOSE
         unshield_error("Failed to read %i bytes of file %i (%s) from input cabinet file %i", 
-            bytes_to_read, index, unshield_file_name(unshield, index), file_descriptor->volume);
+            bytes_to_read, index, get_name_for_message(unshield, index), file_descriptor->volume);
 #endif
         goto exit;
       }
@@ -985,7 +999,7 @@ bool unshield_file_save (Unshield* unshield, int index, const char* filename)/*{
     if (0 != memcmp(md5result, file_descriptor->md5, 16))
     {
       unshield_error("MD5 checksum failure for file %i (%s)", 
-          index, unshield_file_name(unshield, index));
+          index, get_name_for_message(unshield, index));
       goto exit;
     }
   }
@@ -1314,7 +1328,7 @@ bool unshield_file_save_old(Unshield* unshield, int index, const char* filename)
       if (unshield->setup)
       {
         unshield_error("File %i (%s) is stored outside the cabinet, which is not supported inside an installer",
-            index, unshield_file_name(unshield, index));
+            index, get_name_for_message(unshield, index));
         goto exit;
       }
       unshield_error("File %i is not inside the cabinet. Trying external file!", index);
@@ -1376,7 +1390,7 @@ bool unshield_file_save_old(Unshield* unshield, int index, const char* filename)
       {
 #if VERBOSE
         unshield_error("Failed to read 0x%x bytes of file %i (%s) from input cabinet file %i", 
-            input_size, index, unshield_file_name(unshield, index), file_descriptor->volume);
+            input_size, index, get_name_for_message(unshield, index), file_descriptor->volume);
 #endif
         goto exit;
       }
@@ -1388,7 +1402,7 @@ bool unshield_file_save_old(Unshield* unshield, int index, const char* filename)
         if (!match)
         {
           unshield_error("Could not find end of chunk for file %i (%s) from input cabinet file %i",
-              index, unshield_file_name(unshield, index), file_descriptor->volume);
+              index, get_name_for_message(unshield, index), file_descriptor->volume);
           goto exit;
         }
 
@@ -1415,7 +1429,7 @@ bool unshield_file_save_old(Unshield* unshield, int index, const char* filename)
           if (!match)
           {
             unshield_error("Could not find end of chunk for file %i (%s) from input cabinet file %i",
-                index, unshield_file_name(unshield, index), file_descriptor->volume);
+                index, get_name_for_message(unshield, index), file_descriptor->volume);
             goto exit;
           }
           chunk_size = match - chunk_buffer;
