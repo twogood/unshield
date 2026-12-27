@@ -2,7 +2,7 @@ set(MD5SUM_CMAKE ${CMAKE_CURRENT_SOURCE_DIR}/md5sum.cmake)
 set(TESTS_WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/test_tmp_dir)
 
 add_executable(test_split_volume split_volume.c)
-target_link_libraries(test_split_volume PRIVATE libunshield)
+target_link_libraries(test_split_volume PRIVATE libunshield ZLIB::ZLIB)
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/split_volume)
 add_test(NAME split_volume COMMAND test_split_volume
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/split_volume)

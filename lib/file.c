@@ -546,7 +546,7 @@ static bool unshield_reader_read(UnshieldReader* reader, void* buffer, size_t si
 #endif
     if (bytes_to_read == 0)
     {
-      if ((reader->file_descriptor->flags & FILE_SPLIT) && reader->volume_bytes_left == 0)
+      if ((reader->file_descriptor->flags & UNSHIELD_FILE_SPLIT) && reader->volume_bytes_left == 0)
       {
         if (!unshield_reader_open_volume(reader, reader->volume + 1))
         {
