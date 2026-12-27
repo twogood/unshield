@@ -81,6 +81,63 @@ static void check_damaged(size_t size)
   unshield_close(unshield);
 }
 
+/* Old compression: the end of chunk marker may also occur inside a chunk. */
+static void test_marker_inside_chunk(void)
+{
+  enum { BLOCKS = 5, LENGTH = 40000 }; /* more than one buffer */
+  static uint8_t block[LENGTH];
+  static uint8_t result[BLOCKS * LENGTH + 1];
+  static const uint8_t end[] = { 0, 0, 0, 0xff, 0xff }; /* empty block, ends with the marker */
+  const uint8_t start[] = { 0, LENGTH & 0xff, LENGTH >> 8, (uint8_t)~LENGTH, (uint8_t)(~LENGTH >> 8) };
+  const uint32_t compressed = BLOCKS * (sizeof(start) + LENGTH + sizeof(end));
+
+  for (unsigned i = 0; i < LENGTH; ++i)
+    block[i] = (uint8_t)(i * 7);
+  memcpy(block + 1000, "\0\0\xff\xff\x02", 5);
+  memcpy(block + LENGTH - 4, "\0\0\xff\xff", 4);
+
+  /* the right size, one byte too much and one byte too little */
+  for (int difference = 0; difference < 3; ++difference)
+  {
+    uint32_t expanded = BLOCKS * LENGTH + (difference == 2 ? -1 : difference);
+    Unshield* unshield;
+    FILE* file;
+
+    make_header(5);
+    entry[8] = 4; /* compressed */
+    put32(entry + 0x0a, expanded);
+    put32(entry + 0x0e, compressed);
+    put32(entry + 0x26, SIZE);
+
+    file = fopen("data1.cab", "wb");
+    CHECK(file != NULL);
+    CHECK(fwrite(header, 1, SIZE, file) == SIZE);
+    for (int i = 0; i < BLOCKS; ++i)
+    {
+      CHECK(fwrite(start, 1, sizeof(start), file) == sizeof(start));
+      CHECK(fwrite(block, 1, LENGTH, file) == LENGTH);
+      CHECK(fwrite(end, 1, sizeof(end), file) == sizeof(end));
+    }
+    CHECK(fclose(file) == 0);
+
+    unshield = unshield_open("data1.cab");
+    CHECK(unshield != NULL);
+    CHECK(unshield_is_old_compression(unshield));
+    CHECK(unshield_file_save_old(unshield, 0, "output") == (difference == 0));
+    unshield_close(unshield);
+
+    if (difference == 0)
+    {
+      file = fopen("output", "rb");
+      CHECK(file != NULL);
+      CHECK(fread(result, 1, sizeof(result), file) == BLOCKS * LENGTH);
+      CHECK(fclose(file) == 0);
+      for (int i = 0; i < BLOCKS; ++i)
+        CHECK(memcmp(result + i * LENGTH, block, LENGTH) == 0);
+    }
+  }
+}
+
 int main(void)
 {
   for (int version = 5; version <= 6; ++version)
@@ -194,6 +251,8 @@ int main(void)
       unshield_close(unshield);
     }
   }
+  test_marker_inside_chunk();
+
   CHECK(remove("output") == 0);
 
   CHECK(remove("data1.cab") == 0);

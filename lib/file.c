@@ -317,45 +317,6 @@ static int unshield_uncompress (Byte *dest, uLong* destLen, Byte *source, uLong 
     return err;
 }/*}}}*/
 
-static int unshield_uncompress_old(Byte *dest, uLong *destLen, Byte *source, uLong *sourceLen)/*{{{*/
-{
-    z_stream stream;
-    int err;
-
-    stream.next_in = source;
-    stream.avail_in = (uInt)*sourceLen;
-
-    stream.next_out = dest;
-    stream.avail_out = (uInt)*destLen;
-
-    stream.zalloc = (alloc_func)0;
-    stream.zfree = (free_func)0;
-
-    *destLen = 0;
-    *sourceLen = 0;
-
-    /* make second parameter negative to disable checksum verification */
-    err = inflateInit2(&stream, -MAX_WBITS);
-    if (err != Z_OK) 
-      return err;
-
-    while (stream.avail_in > 1)
-    {
-      err = inflate(&stream, Z_BLOCK);
-      if (err != Z_OK)
-      {
-        inflateEnd(&stream);
-        return err;
-      }
-    }
-
-    *destLen = stream.total_out;
-    *sourceLen = stream.total_in;
-
-    err = inflateEnd(&stream);
-    return err;
-}/*}}}*/
-
 typedef struct 
 {
   Unshield*         unshield;
@@ -1269,34 +1230,105 @@ bool unshield_is_old_compression(Unshield* unshield)/*{{{*/
   return external;
 }/*}}}*/
 
-static uint8_t* find_bytes(
-    const uint8_t* buffer, size_t bufferSize, 
-    const uint8_t* pattern, size_t patternSize)
+/*
+ * Old compression: the data is one deflate stream. It has an END_OF_CHUNK after
+ * each chunk, but that is part of the stream, and the same bytes can also occur
+ * inside a chunk. So do not search for them, just let zlib read all of it.
+ */
+static bool unshield_inflate_old(/*{{{*/
+    UnshieldReader* reader,
+    unsigned char* input_buffer,   /* BUFFER_SIZE bytes */
+    unsigned char* output_buffer,  /* BUFFER_SIZE bytes */
+    FILE* output,
+    const char* filename,
+    uLong* total_written)
 {
-  const unsigned char *p = buffer;
-  size_t buffer_left = bufferSize;
-  while ((p = memchr(p, pattern[0], buffer_left)) != NULL)
+  Unshield* unshield = reader->unshield;
+  uLong bytes_left = reader->file_descriptor->expanded_size;
+  bool success = false;
+  z_stream stream;
+  int result;
+
+  memset(&stream, 0, sizeof(stream));
+  stream.avail_out = BUFFER_SIZE;
+
+  /* make second parameter negative to disable checksum verification */
+  result = inflateInit2(&stream, -MAX_WBITS);
+  if (result != Z_OK)
   {
-    buffer_left = bufferSize - (p - buffer);
-    if (patternSize > buffer_left)
-      break;
-
-    if (memcmp(p, pattern, patternSize) == 0)
-      return (uint8_t*)p;
-
-    ++p;
-    --buffer_left;
+    unshield_error("Failed to initialize decompression, code %i", result);
+    return false;
   }
 
-  return NULL;
-}
+  while (bytes_left > 0 || stream.avail_out == 0)
+  {
+    size_t size;
+
+    if (stream.avail_in == 0 && bytes_left > 0)
+    {
+      if (reader->volume_bytes_left == 0 && !unshield_reader_open_volume(reader, reader->volume + 1))
+      {
+        unshield_error("Failed to open volume %i to read %lu more bytes",
+            reader->volume + 1, bytes_left);
+        goto exit;
+      }
+
+      size = MIN(reader->volume_bytes_left, BUFFER_SIZE);
+      if (!unshield_reader_read(reader, input_buffer, size))
+      {
+        unshield_error("Failed to read data of file %i (%s) from input cabinet file %i",
+            reader->index, get_name_for_message(unshield, reader->index), reader->volume);
+        goto exit;
+      }
+
+      stream.next_in = input_buffer;
+      stream.avail_in = (uInt)size;
+    }
+
+    stream.next_out = output_buffer;
+    stream.avail_out = BUFFER_SIZE;
+
+    result = inflate(&stream, Z_SYNC_FLUSH);
+    if (result != Z_OK && result != Z_STREAM_END && result != Z_BUF_ERROR)
+    {
+      unshield_error("Decompression of file %i (%s) failed with code %i",
+          reader->index, get_name_for_message(unshield, reader->index), result);
+      goto exit;
+    }
+
+    size = BUFFER_SIZE - stream.avail_out;
+    if (size > bytes_left)
+    {
+      unshield_error("File %i (%s) is larger than the expected %u bytes", reader->index,
+          get_name_for_message(unshield, reader->index), (unsigned)reader->file_descriptor->expanded_size);
+      goto exit;
+    }
+
+    if (output && size != unshield_fwrite(unshield, output_buffer, 1, size, output))
+    {
+      unshield_error("Failed to write %lu bytes to file '%s'", (unsigned long)size, filename);
+      goto exit;
+    }
+
+    bytes_left -= size;
+    *total_written += size;
+
+    if (result == Z_STREAM_END)
+      break;
+  }
+
+  success = true;
+
+exit:
+  inflateEnd(&stream);
+  return success;
+}/*}}}*/
 
 bool unshield_file_save_old(Unshield* unshield, int index, const char* filename)/*{{{*/
 {
   /* XXX: Thou Shalt Not Cut & Paste... */
   bool success = false;
   FILE* output = NULL;
-  size_t input_buffer_size = BUFFER_SIZE;
   unsigned char* input_buffer   = (unsigned char*)malloc(BUFFER_SIZE);
   unsigned char* output_buffer  = (unsigned char*)malloc(BUFFER_SIZE);
   unsigned int bytes_left;
@@ -1362,16 +1394,22 @@ bool unshield_file_save_old(Unshield* unshield, int index, const char* filename)
     }
   }
 
-    bytes_left = file_descriptor->expanded_size;
+  bytes_left = file_descriptor->expanded_size;
 
 #if VERBOSE >= 4
   unshield_trace("Bytes to write: %i", bytes_left);
 #endif
 
+  if (file_descriptor->flags & UNSHIELD_FILE_COMPRESSED)
+  {
+    if (!unshield_inflate_old(reader, input_buffer, output_buffer, output, filename, &total_written))
+      goto exit;
+    bytes_left = 0;
+  }
+
   while (bytes_left > 0)
   {
-    uLong bytes_to_write = 0;
-    int result;
+    uLong bytes_to_write;
 
     if (reader->volume_bytes_left == 0 && !unshield_reader_open_volume(reader, reader->volume + 1))
     {
@@ -1380,138 +1418,26 @@ bool unshield_file_save_old(Unshield* unshield, int index, const char* filename)
       goto exit;
     }
 
-    if (file_descriptor->flags & UNSHIELD_FILE_COMPRESSED)
+    bytes_to_write = MIN(bytes_left, BUFFER_SIZE);
+
+    if (!unshield_reader_read(reader, output_buffer, bytes_to_write))
     {
-      uLong read_bytes;
-      size_t input_size = reader->volume_bytes_left;
-      uint8_t* chunk_buffer;
-
-      while (input_size > input_buffer_size) 
-      {
-        input_buffer_size *= 2;
-#if VERBOSE >= 3
-        unshield_trace("increased input_buffer_size to 0x%x", input_buffer_size);
-#endif
-
-        input_buffer = realloc(input_buffer, input_buffer_size);
-        UNSHIELD_ASSERT(input_buffer);
-      }
-
-      if (!unshield_reader_read(reader, input_buffer, input_size))
-      {
 #if VERBOSE
-        unshield_error("Failed to read 0x%x bytes of file %i (%s) from input cabinet file %i", 
-            input_size, index, get_name_for_message(unshield, index), file_descriptor->volume);
+      unshield_error("Failed to read %i bytes from input cabinet file %i", 
+          bytes_to_write, file_descriptor->volume);
 #endif
-        goto exit;
-      }
-
-      for (chunk_buffer = input_buffer; input_size && bytes_left; )
-      {
-        size_t chunk_size;
-        uint8_t* match = find_bytes(chunk_buffer, input_size, END_OF_CHUNK, sizeof(END_OF_CHUNK));
-        if (!match)
-        {
-          unshield_error("Could not find end of chunk for file %i (%s) from input cabinet file %i",
-              index, get_name_for_message(unshield, index), file_descriptor->volume);
-          goto exit;
-        }
-
-        chunk_size = match - chunk_buffer;
-
-        /*
-           Detect when the chunk actually contains the end of chunk marker.
-
-           Needed by Qtime.smk from "The Feeble Files - spanish version".
-
-           The first bit of a compressed block is always zero, so we apply this
-           workaround if it's a one.
-
-           A possibly more proper fix for this would be to have
-           unshield_uncompress_old eat compressed data and discard chunk
-           markers inbetween.
-           */
-        while ((chunk_size + sizeof(END_OF_CHUNK)) < input_size &&
-            chunk_buffer[chunk_size + sizeof(END_OF_CHUNK)] & 1)
-        {
-          unshield_warning("It seems like we have an end of chunk marker inside of a chunk.");
-          chunk_size += sizeof(END_OF_CHUNK);
-          match = find_bytes(chunk_buffer + chunk_size, input_size - chunk_size, END_OF_CHUNK, sizeof(END_OF_CHUNK));
-          if (!match)
-          {
-            unshield_error("Could not find end of chunk for file %i (%s) from input cabinet file %i",
-                index, get_name_for_message(unshield, index), file_descriptor->volume);
-            goto exit;
-          }
-          chunk_size = match - chunk_buffer;
-        }
-
-#if VERBOSE >= 3
-        unshield_trace("chunk_size = 0x%x", chunk_size);
-#endif
-
-        /* add a null byte to make inflate happy */
-        chunk_buffer[chunk_size] = 0;
-
-        bytes_to_write = BUFFER_SIZE;
-        read_bytes = chunk_size;
-        result = unshield_uncompress_old(output_buffer, &bytes_to_write, chunk_buffer, &read_bytes);
-
-        if (Z_OK != result)
-        {
-          unshield_error("Decompression failed with code %i. input_size=%i, volume_bytes_left=%i, volume=%i, read_bytes=%i",
-              result, input_size, reader->volume_bytes_left, file_descriptor->volume, read_bytes);
-          goto exit;
-        }
-
-#if VERBOSE >= 3
-        unshield_trace("read_bytes = 0x%x", read_bytes);
-#endif
-
-        chunk_buffer += chunk_size;
-        chunk_buffer += sizeof(END_OF_CHUNK);
-
-        input_size -= chunk_size;
-        input_size -= sizeof(END_OF_CHUNK);
-
-          bytes_left -= bytes_to_write;
-
-          if (output) {
-              if (bytes_to_write != unshield_fwrite(unshield, output_buffer, 1, bytes_to_write, output)) {
-                  unshield_error("Failed to write %i bytes to file '%s'", bytes_to_write, filename);
-                  goto exit;
-              }
-          }
-
-        total_written += bytes_to_write;
-      }
+      goto exit;
     }
-    else
+
+    bytes_left -= bytes_to_write;
+
+    if (output && bytes_to_write != unshield_fwrite(unshield, output_buffer, 1, bytes_to_write, output))
     {
-      bytes_to_write = MIN(bytes_left, BUFFER_SIZE);
-
-      if (!unshield_reader_read(reader, output_buffer, bytes_to_write))
-      {
-#if VERBOSE
-        unshield_error("Failed to read %i bytes from input cabinet file %i", 
-            bytes_to_write, file_descriptor->volume);
-#endif
-        goto exit;
-      }
-
-      bytes_left -= bytes_to_write;
-
-      if (output) {
-        if (bytes_to_write != unshield_fwrite(unshield, output_buffer, 1, bytes_to_write, output))
-        {
-          unshield_error("Failed to write %i bytes to file '%s'", bytes_to_write, filename);
-          goto exit;
-        }
-      }
-
-      total_written += bytes_to_write;
-
+      unshield_error("Failed to write %i bytes to file '%s'", bytes_to_write, filename);
+      goto exit;
     }
+
+    total_written += bytes_to_write;
   }
 
   if (file_descriptor->expanded_size != total_written)
