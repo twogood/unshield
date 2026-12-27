@@ -15,6 +15,10 @@
   #define unshield_native_ftell ftell
 #endif
 
+void unshield_set_log_level(int level)
+{
+  _unshield_set_log_level(level);
+}
 
 void *unshield_default_fopen(const char *filename, const char *modes, void *userdata)
 {
@@ -339,7 +343,7 @@ static bool unshield_read_headers(Unshield* unshield, int version)/*{{{*/
       header->index = i;
 
       header->size = FSIZE(unshield, file);
-      if (header->size < 4)
+      if (header->size < COMMON_HEADER_SIZE)
       {
         unshield_error("Header file %i too small", i);
         FCLOSE(unshield, file);
