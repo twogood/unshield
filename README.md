@@ -85,6 +85,11 @@ sudo apt install build-essential cmake git zlib1g-dev libssl-dev
 brew install cmake zlib openssl
 ```
 
+Some distributions package a CMake that is too old, for example Debian 12
+(3.25) and Ubuntu 22.04 (3.22). Check with `cmake --version`. If needed, get a
+newer one from [cmake.org](https://cmake.org/download/) or, on Ubuntu, from
+[Kitware's APT repository](https://apt.kitware.com/).
+
 Then build and install:
 
 ``` sh
@@ -138,7 +143,7 @@ unshield -d extracted x data1.cab
 
 Some single-file installers (`setup.exe`) contain the cabinet. Unshield can
 open those that store their files without encoding, without unpacking them
-first (not in 1.6.2 or earlier; [build from source](#build-from-source)):
+first (version 1.7.0 and later):
 
 ``` sh
 unshield -d extracted x setup.exe
@@ -155,8 +160,8 @@ unshield -D 3 -d extracted-debug x data1.cab
 ```
 
 Some older InstallShield cabinets use an older compression format. Unshield
-normally detects this (1.6.2 and earlier do not). If detection fails, select
-it with `-O`:
+normally detects this (version 1.7.0 and later). If detection fails, select it
+with `-O`:
 
 ``` sh
 unshield -O -d extracted-old x data1.cab
