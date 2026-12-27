@@ -19,42 +19,57 @@ const char* unshield_component_name(Unshield* unshield, int index)
     return NULL;
 }
 
+/* Check that data at an offset from the cabinet descriptor is inside the header */
+static bool unshield_header_contains(Header* header, uint32_t offset, uint32_t size)
+{
+  uint64_t start = (uint64_t)header->common.cab_descriptor_offset + offset;
+
+  return start <= header->size && size <= header->size - start;
+}
+
 UnshieldComponent* unshield_component_new(Header* header, uint32_t offset)
 {
-  UnshieldComponent* self = NEW1(UnshieldComponent);
+  UnshieldComponent* self;
   uint8_t* p = unshield_header_get_buffer(header, offset);
   uint32_t file_group_table_offset;
+  uint32_t skip = header->major_version == 0 || header->major_version == 5 ? 0x6c : 0x6b;
   unsigned i;
+
+  /* name offset, skipped data, file group count and file group table offset */
+  if (!p || !unshield_header_contains(header, offset, 4 + skip + 2 + 4))
+  {
+    unshield_error("Component descriptor is outside the header");
+    return NULL;
+  }
+
+  self = NEW1(UnshieldComponent);
+  if (!self)
+    return NULL;
 
   self->name = unshield_header_get_string(header, READ_UINT32(p)); p += 4;
 
-  switch (header->major_version)
-  {
-    case 0:
-    case 5:
-      p += 0x6c;
-      break;
-
-    case 6:
-    case 7:
-    case 8:
-    case 9:
-    case 10:
-    case 11:
-    case 12:
-    case 13:
-    default:
-      p += 0x6b;
-      break;
-  }
+  p += skip;
 
   self->file_group_count = READ_UINT16(p); p += 2;
-  if (self->file_group_count > MAX_FILE_GROUP_COUNT)
-    abort();
+  file_group_table_offset = READ_UINT32(p); p += 4;
+
+  if (self->file_group_count == 0)
+    return self;
+
+  if (!file_group_table_offset ||
+      !unshield_header_contains(header, file_group_table_offset, self->file_group_count * 4))
+  {
+    unshield_error("Table of %u file groups is outside the header", self->file_group_count);
+    unshield_component_destroy(self);
+    return NULL;
+  }
 
   self->file_group_names = NEW(const char*, self->file_group_count);
-
-  file_group_table_offset = READ_UINT32(p); p += 4;
+  if (!self->file_group_names)
+  {
+    unshield_component_destroy(self);
+    return NULL;
+  }
 
   p = unshield_header_get_buffer(header, file_group_table_offset);
 

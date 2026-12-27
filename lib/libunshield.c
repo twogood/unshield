@@ -255,7 +255,13 @@ static bool unshield_header_get_components(Header* header)/*{{{*/
 					header->components = realloc(header->components, available * sizeof(UnshieldComponent*));
 				}
 
-        header->components[count++] = unshield_component_new(header, list.descriptor_offset);
+        header->components[count] = unshield_component_new(header, list.descriptor_offset);
+        if (!header->components[count])
+        {
+          header->component_count = count;
+          return false;
+        }
+        count++;
       }
     }
   }
@@ -304,6 +310,53 @@ static bool unshield_header_get_file_groups(Header* header)/*{{{*/
 
   return true;
 }  /*}}}*/
+
+static void unshield_free_string_buffers(Header* header)
+{
+  StringBuffer* current = header->string_buffer;
+  header->string_buffer = NULL;
+
+  while (current != NULL)
+  {
+    StringBuffer* next = current->next;
+    FREE(current->string);
+    FREE(current);
+    current = next;
+  }
+}
+
+static void unshield_header_destroy(Header* header)
+{
+  int i;
+
+  unshield_free_string_buffers(header);
+
+	if (header->components)
+	{
+		for (i = 0; i < header->component_count; i++)
+			unshield_component_destroy(header->components[i]);
+		free(header->components);
+	}
+
+	if (header->file_groups)
+	{
+		for (i = 0; i < header->file_group_count; i++)
+			unshield_file_group_destroy(header->file_groups[i]);
+		free(header->file_groups);
+	}
+
+  if (header->file_descriptors)
+  {
+    for (i = 0; i < (int)header->cab.file_count; i++)
+      FREE(header->file_descriptors[i]);
+    free(header->file_descriptors);
+  }
+
+  FREE(header->file_table);
+  
+  FREE(header->data);
+  free(header);
+}
 
 /**
   Read all header files
@@ -432,8 +485,7 @@ static bool unshield_read_headers(Unshield* unshield, int version)/*{{{*/
 
 error:
       if (header)
-        FREE(header->data);
-      FREE(header);
+        unshield_header_destroy(header);
       iterate = false;
     }
     else
@@ -490,20 +542,6 @@ error:
 }/*}}}*/
 
 
-static void unshield_free_string_buffers(Header* header)
-{
-  StringBuffer* current = header->string_buffer;
-  header->string_buffer = NULL;
-
-  while (current != NULL)
-  {
-    StringBuffer* next = current->next;
-    FREE(current->string);
-    FREE(current);
-    current = next;
-  }
-}
-
 void unshield_close(Unshield* unshield)/*{{{*/
 {
   if (unshield)
@@ -513,35 +551,8 @@ void unshield_close(Unshield* unshield)/*{{{*/
     for(header = unshield->header_list; header; )
     {
       Header* next = header->next;
-      int i;
 
-      unshield_free_string_buffers(header);
-
-			if (header->components)
-			{
-				for (i = 0; i < header->component_count; i++)
-					unshield_component_destroy(header->components[i]);
-				free(header->components);
-			}
-
-			if (header->file_groups)
-			{
-				for (i = 0; i < header->file_group_count; i++)
-					unshield_file_group_destroy(header->file_groups[i]);
-				free(header->file_groups);
-			}
-
-      if (header->file_descriptors)
-      {
-        for (i = 0; i < (int)header->cab.file_count; i++)
-          FREE(header->file_descriptors[i]);
-        free(header->file_descriptors);
-      }
-
-      FREE(header->file_table);
-      
-      FREE(header->data);
-      FREE(header);
+      unshield_header_destroy(header);
 
       header = next;
     }
