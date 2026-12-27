@@ -933,7 +933,7 @@ bool unshield_file_save (Unshield* unshield, int index, const char* filename)/*{
   success = true;
   
 exit:
-#ifndef USE_OUR_OWN_MD5
+#if !USE_OUR_OWN_MD5
   EVP_MD_CTX_free(md5);
   md5 = NULL;
 #endif
