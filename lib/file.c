@@ -811,6 +811,17 @@ static void unshield_reader_destroy(UnshieldReader* reader)/*{{{*/
 
 #define BUFFER_SIZE (64*1024)
 
+/** A file that starts where the volume ends is stored next to the cabinet, unless it is empty */
+static bool is_outside_cabinet(UnshieldReader* reader)
+{
+  const FileDescriptor* fd = reader->file_descriptor;
+
+  if (fd->expanded_size == 0 && fd->compressed_size == 0)
+    return false;
+
+  return unshield_fsize(reader->unshield, reader->volume_file) == (long)fd->data_offset;
+}
+
 /*
  * If filename is NULL, just throw away the result
  */
@@ -864,7 +875,7 @@ bool unshield_file_save (Unshield* unshield, int index, const char* filename)/*{
     goto exit;
   }
 
-  if (unshield_fsize(unshield, reader->volume_file) == (long)file_descriptor->data_offset)
+  if (is_outside_cabinet(reader))
   {
     unshield_error("File %i is not inside the cabinet.", index);
     goto exit;
@@ -1099,7 +1110,7 @@ bool unshield_file_save_raw(Unshield* unshield, int index, const char* filename)
     goto exit;
   }
 
-  if (unshield_fsize(unshield, reader->volume_file) == (long)file_descriptor->data_offset)
+  if (is_outside_cabinet(reader))
   {
     unshield_error("File %i is not inside the cabinet.", index);
     goto exit;
@@ -1323,7 +1334,7 @@ bool unshield_file_save_old(Unshield* unshield, int index, const char* filename)
     goto exit;
   }
 
-  if (unshield_fsize(unshield, reader->volume_file) == (long)file_descriptor->data_offset)
+  if (is_outside_cabinet(reader))
   {
       if (unshield->setup)
       {

@@ -163,6 +163,37 @@ int main(void)
     CHECK(unshield_file_save_raw(unshield, 2, "output") == !damaged);
     unshield_close(unshield);
   }
+
+  /* A file that starts where the volume ends is stored outside it, unless the file is empty. */
+  for (int version = 5; version <= 6; ++version)
+  {
+    static const uint8_t md5[] = { 0xd4, 0x1d, 0x8c, 0xd9, 0x8f, 0x00, 0xb2, 0x04,
+                                   0xe9, 0x80, 0x09, 0x98, 0xec, 0xf8, 0x42, 0x7e };
+    size_t complete = version == 5 ? SIZE - 0x57 + 0x3a : SIZE;
+
+    for (uint8_t size = 0; size < 2; ++size)
+    {
+      Unshield* unshield;
+
+      make_header(version);
+      put32(descriptor + 0x18, 0);
+      put32(entry + (version == 5 ? 0x26 : 0x12), (uint32_t)complete);
+      entry[version == 5 ? 0x0a : 0x02] = size; /* expanded */
+      entry[version == 5 ? 0x0e : 0x0a] = size; /* compressed */
+      if (version == 6)
+      {
+        memcpy(entry + 0x1a, md5, sizeof(md5));
+        entry[0x55] = 1; /* volume */
+      }
+
+      unshield = open_header(complete);
+      CHECK(unshield_file_size(unshield, 0) == size);
+      CHECK(unshield_file_save(unshield, 0, "output") == (size == 0));
+      CHECK(unshield_file_save_old(unshield, 0, "output") == (size == 0));
+      CHECK(unshield_file_save_raw(unshield, 0, "output") == (size == 0));
+      unshield_close(unshield);
+    }
+  }
   CHECK(remove("output") == 0);
 
   CHECK(remove("data1.cab") == 0);
