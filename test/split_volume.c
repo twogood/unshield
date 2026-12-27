@@ -133,6 +133,16 @@ int main(void)
     check_extract(false);
   }
 
+  /* IS5 can set the obfuscated flag although the data is not obfuscated. */
+  file[8] = 7; /* FILE_SPLIT | FILE_OBFUSCATED | FILE_COMPRESSED */
+  write_file("data1.hdr", hdr, sizeof(hdr));
+  write_volume("data1.cab", data, 3, 1, 1);
+  write_volume("data2.cab", data + 3, size - 3, 1, 1);
+  check_extract(true);
+  CHECK(remove("data2.cab") == 0);
+  file[8] = 5;
+  write_file("data1.hdr", hdr, sizeof(hdr));
+
   /* IS5 can start the file in a later cabinet than its descriptor names. */
   write_volume("data1.cab", data, 2, 0, 0);
   write_volume("data2.cab", data, 2, 1, 1);
