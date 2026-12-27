@@ -81,8 +81,8 @@ On Linux and macOS, install the dependencies:
 # Debian, Ubuntu
 sudo apt install build-essential cmake git zlib1g-dev libssl-dev
 
-# macOS
-brew install cmake zlib openssl
+# macOS (zlib comes with the Xcode Command Line Tools)
+brew install cmake openssl
 ```
 
 Some distributions package a CMake that is too old, for example Debian 12
