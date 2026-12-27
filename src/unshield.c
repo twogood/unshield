@@ -364,12 +364,21 @@ static bool handle_parameters(
 	return true;
 }
 
-/**
-  Check that a path does not lead out of the directory that it is relative to.
+/** Check if a name in a path means the parent directory */
+static bool is_parent_directory(const char* name, size_t length)
+{
+  if (length < 2 || name[0] != '.' || name[1] != '.')
+    return false;
 
-  Windows ignores dots and spaces at the end of a name, so there "..", ".. "
-  and "..." can all mean the parent directory.
- */
+#ifdef _WIN32
+  /* Windows ignores dots and spaces at the end of a name */
+  return strspn(name, ". ") >= length;
+#else
+  return length == 2;
+#endif
+}
+
+/** Check that a path does not lead out of the directory that it is relative to */
 static bool is_path_safe(const char* path)
 {
   int depth = 0;
@@ -377,15 +386,19 @@ static bool is_path_safe(const char* path)
   while (*path)
   {
     size_t length = strcspn(path, "/\\");
-    size_t dots = strspn(path, ". ");
 
-    if (length >= 2 && dots >= length && path[0] == '.' && path[1] == '.')
+    if (is_parent_directory(path, length))
     {
       if (--depth < 0)
         return false;
     }
-    else if (length > 0 && dots < length)
-      depth++;
+    else if (length > 1 || (length == 1 && path[0] != '.'))
+    {
+#ifdef _WIN32
+      if (strspn(path, ". ") < length)
+#endif
+        depth++;
+    }
 
     path += length;
     if (*path)
@@ -395,21 +408,33 @@ static bool is_path_safe(const char* path)
   return true;
 }
 
-/** Skip as many directories as there are in the output directory, which the user has chosen */
+/**
+  Skip as many directories as there are in the output directory, which the
+  user has chosen. Returns NULL if they are not there, which can happen if the
+  encoding of the path has been converted.
+ */
 static const char* skip_output_directory(const char* path)
 {
-  const char* p;
+  const char* p = output_directory;
 
-  for (p = output_directory; *p; p++)
-    if (*p == '/')
-      path = strchr(path, '/') + 1;
-
-  return strchr(path, '/') + 1;
+  for (;;)
+  {
+    p = strchr(p, '/');
+    path = strchr(path, '/');
+    if (!path)
+      return NULL;
+    path++;
+    if (!p)
+      return path;
+    p++;
+  }
 }
 
 static bool check_path(const char* path)
 {
-  if (is_path_safe(skip_output_directory(path)))
+  const char* relative = skip_output_directory(path);
+
+  if (relative && is_path_safe(relative))
     return true;
 
   fprintf(stderr, "\n\nExtraction failed.\n");
@@ -559,8 +584,6 @@ static bool extract_file(Unshield* unshield, const char* prefix, int index)
     goto exit;
   }
 
-  make_sure_directory_exists(dirname);
-
   snprintf(filename, path_max, "%s%s", 
       dirname, unshield_file_name(unshield, index));
 
@@ -589,6 +612,8 @@ static bool extract_file(Unshield* unshield, const char* prefix, int index)
     success = false;
     goto exit;
   }
+
+  make_sure_directory_exists(dirname);
 
 #ifdef __GLIBC__
 #pragma GCC diagnostic push
