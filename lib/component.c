@@ -21,10 +21,10 @@ const char* unshield_component_name(Unshield* unshield, int index)
 
 UnshieldComponent* unshield_component_new(Header* header, uint32_t offset)
 {
-  /* The component record spans 0x76 bytes for major versions 0 and 5, and
-     0x75 for every other version (the switch below skips 0x6c vs 0x6b). */
-  const size_t record_size =
-    (header->major_version == 0 || header->major_version == 5) ? 0x76 : 0x75;
+  const uint32_t skip =
+    (header->major_version == 0 || header->major_version == 5) ? 0x6c : 0x6b;
+  /* name offset, skipped data, file group count and file group table offset */
+  const size_t record_size = 4 + skip + 2 + 4;
   UnshieldComponent* self = NEW1(UnshieldComponent);
   uint8_t* p = unshield_header_get_buffer_checked(header, offset, record_size);
   uint32_t file_group_table_offset;
@@ -49,50 +49,29 @@ UnshieldComponent* unshield_component_new(Header* header, uint32_t offset)
     return NULL;
   }
 
-  switch (header->major_version)
-  {
-    case 0:
-    case 5:
-      p += 0x6c;
-      break;
-
-    case 6:
-    case 7:
-    case 8:
-    case 9:
-    case 10:
-    case 11:
-    case 12:
-    case 13:
-    default:
-      p += 0x6b;
-      break;
-  }
+  p += skip;
 
   self->file_group_count = READ_UINT16(p); p += 2;
-  if (self->file_group_count > MAX_FILE_GROUP_COUNT)
+  file_group_table_offset = READ_UINT32(p); p += 4;
+
+  if (self->file_group_count == 0)
+    return self;
+
+  p = file_group_table_offset
+    ? unshield_header_get_buffer_checked(header, file_group_table_offset,
+        (size_t)self->file_group_count * 4)
+    : NULL;
+  if (!p)
   {
-    unshield_error("File group count %u exceeds maximum %u",
-        self->file_group_count, MAX_FILE_GROUP_COUNT);
+    unshield_error("Table of %u file groups (offset %08x) is out of bounds",
+        self->file_group_count, file_group_table_offset);
     unshield_component_destroy(self);
     return NULL;
   }
 
   self->file_group_names = NEW(const char*, self->file_group_count);
-  if (self->file_group_count && !self->file_group_names)
+  if (!self->file_group_names)
   {
-    unshield_component_destroy(self);
-    return NULL;
-  }
-
-  file_group_table_offset = READ_UINT32(p); p += 4;
-
-  p = unshield_header_get_buffer_checked(header, file_group_table_offset,
-      (size_t)self->file_group_count * 4);
-  if (self->file_group_count && !p)
-  {
-    unshield_error("File group table (offset %08x) is out of bounds",
-        file_group_table_offset);
     unshield_component_destroy(self);
     return NULL;
   }

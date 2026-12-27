@@ -10,6 +10,7 @@ add_test(
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/data/cab_descriptor_oob
 )
 set_tests_properties(security_cab_descriptor_oob PROPERTIES WILL_FAIL True)
+set_property(TEST security_cab_descriptor_oob PROPERTY ENVIRONMENT_MODIFICATION PATH=path_list_append:$<TARGET_RUNTIME_DLL_DIRS:unshield>)
 
 add_test(
     NAME security_component_list_oob
@@ -17,3 +18,4 @@ add_test(
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/data/component_list_oob
 )
 set_tests_properties(security_component_list_oob PROPERTIES WILL_FAIL True)
+set_property(TEST security_component_list_oob PROPERTY ENVIRONMENT_MODIFICATION PATH=path_list_append:$<TARGET_RUNTIME_DLL_DIRS:unshield>)

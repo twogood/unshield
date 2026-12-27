@@ -28,16 +28,8 @@
 extern "C" {
 #endif
 
-#if defined(_WIN32) && defined(UNSHIELD_DYNAMIC_LIBRARY)
-#  if defined(UNSHIELD_EXPORTS)
-#    define UNSHIELD_API __declspec(dllexport)
-#  else
-#    define UNSHIELD_API __declspec(dllimport)
-#  endif
-#else
-#  define UNSHIELD_API
-#endif
- 
+#include "libunshield_export.h"
+
 typedef struct _Unshield Unshield;
 
 
@@ -143,6 +135,11 @@ UNSHIELD_API bool unshield_file_save_raw(Unshield* unshield, int index, const ch
 
 /** Maybe it's just gzip without size? */
 UNSHIELD_API bool unshield_file_save_old(Unshield* unshield, int index, const char* filename);
+
+/** Detect if the files need unshield_file_save_old() rather than unshield_file_save(),
+    because of old compression or because they are stored outside the cabinet.
+    Returns false if it cannot be determined. */
+UNSHIELD_API bool unshield_is_old_compression(Unshield* unshield);
 
 /** Deobfuscate a buffer. Seed is 0 at file start */
 UNSHIELD_API void unshield_deobfuscate(unsigned char* buffer, size_t size, unsigned* seed);

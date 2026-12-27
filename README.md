@@ -93,8 +93,8 @@ If extraction fails, enable debug logging with `-D 3`:
 unshield -D 3 -d extracted-debug x data1.cab
 ```
 
-Some older InstallShield cabinets require the old-compression option,
-`-O`. If the cabinet uses that format, retry with:
+Some older InstallShield cabinets use an older compression format. Unshield
+normally detects this. If detection fails, select it with `-O`:
 
 ``` sh
 unshield -O -d extracted-old x data1.cab
@@ -110,6 +110,22 @@ or unsupported cabinets. If extraction still fails, include the Unshield
 version (`unshield -V`), command used and relevant `-D 3` diagnostics when
 reporting the problem. Review logs for private paths or other sensitive
 information before sharing them.
+
+
+Untrusted input
+---------------
+
+Unshield is written for the happy path: extracting real InstallShield
+cabinets that you already trust. It does little validation of file
+contents, so a malformed or crafted file can easily make it crash or
+read out of bounds.
+
+Don't run Unshield on untrusted files outside a sandbox (container,
+VM, seccomp, etc.).
+
+Crashes on malformed input are not security vulnerabilities in this
+project. Please don't report them as issues; send a pull request with
+the fix instead. See [SECURITY.md](SECURITY.md).
 
 
 License

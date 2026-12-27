@@ -2,8 +2,6 @@
 #define _DEFAULT_SOURCE 1
 #include "internal.h"
 #include "log.h"
-
-static void unshield_free_string_buffers(Header* header);
 #include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +15,10 @@ static void unshield_free_string_buffers(Header* header);
   #define unshield_native_ftell ftell
 #endif
 
+void unshield_set_log_level(int level)
+{
+  _unshield_set_log_level(level);
+}
 
 void *unshield_default_fopen(const char *filename, const char *modes, void *userdata)
 {
@@ -256,7 +258,8 @@ static bool unshield_header_get_components(Header* header)/*{{{*/
     if (header->cab.component_offsets[i])
     {
       OffsetList list;
-      uint64_t guard = (uint64_t)header->size + 1;
+      /* Each entry takes 12 bytes, so a longer list must be cyclic */
+      uint64_t guard = (uint64_t)header->size / 12;
 
       list.next_offset = header->cab.component_offsets[i];
 
@@ -330,7 +333,8 @@ static bool unshield_header_get_file_groups(Header* header)/*{{{*/
     if (header->cab.file_group_offsets[i])
     {
       OffsetList list;
-      uint64_t guard = (uint64_t)header->size + 1;
+      /* Each entry takes 12 bytes, so a longer list must be cyclic */
+      uint64_t guard = (uint64_t)header->size / 12;
 
       list.next_offset = header->cab.file_group_offsets[i];
 
@@ -383,6 +387,53 @@ static bool unshield_header_get_file_groups(Header* header)/*{{{*/
   return true;
 }  /*}}}*/
 
+static void unshield_free_string_buffers(Header* header)
+{
+  StringBuffer* current = header->string_buffer;
+  header->string_buffer = NULL;
+
+  while (current != NULL)
+  {
+    StringBuffer* next = current->next;
+    FREE(current->string);
+    FREE(current);
+    current = next;
+  }
+}
+
+static void unshield_header_destroy(Header* header)
+{
+  int i;
+
+  unshield_free_string_buffers(header);
+
+	if (header->components)
+	{
+		for (i = 0; i < header->component_count; i++)
+			unshield_component_destroy(header->components[i]);
+		free(header->components);
+	}
+
+	if (header->file_groups)
+	{
+		for (i = 0; i < header->file_group_count; i++)
+			unshield_file_group_destroy(header->file_groups[i]);
+		free(header->file_groups);
+	}
+
+  if (header->file_descriptors)
+  {
+    for (i = 0; i < (int)header->cab.file_count; i++)
+      FREE(header->file_descriptors[i]);
+    free(header->file_descriptors);
+  }
+
+  FREE(header->file_table);
+  
+  FREE(header->data);
+  free(header);
+}
+
 /**
   Read all header files
  */
@@ -421,7 +472,7 @@ static bool unshield_read_headers(Unshield* unshield, int version)/*{{{*/
       header->index = i;
 
       header->size = FSIZE(unshield, file);
-      if (header->size < 4)
+      if (header->size < COMMON_HEADER_SIZE)
       {
         unshield_error("Header file %i too small", i);
         FCLOSE(unshield, file);
@@ -510,23 +561,7 @@ static bool unshield_read_headers(Unshield* unshield, int version)/*{{{*/
 
 error:
       if (header)
-      {
-        int n;
-
-        for (n = 0; n < header->component_count; n++)
-          unshield_component_destroy(header->components[n]);
-        FREE(header->components);
-
-        for (n = 0; n < header->file_group_count; n++)
-          unshield_file_group_destroy(header->file_groups[n]);
-        FREE(header->file_groups);
-
-        FREE(header->file_table);
-
-        unshield_free_string_buffers(header);
-        FREE(header->data);
-      }
-      FREE(header);
+        unshield_header_destroy(header);
       iterate = false;
     }
     else
@@ -583,20 +618,6 @@ error:
 }/*}}}*/
 
 
-static void unshield_free_string_buffers(Header* header)
-{
-  StringBuffer* current = header->string_buffer;
-  header->string_buffer = NULL;
-
-  while (current != NULL)
-  {
-    StringBuffer* next = current->next;
-    FREE(current->string);
-    FREE(current);
-    current = next;
-  }
-}
-
 void unshield_close(Unshield* unshield)/*{{{*/
 {
   if (unshield)
@@ -606,35 +627,8 @@ void unshield_close(Unshield* unshield)/*{{{*/
     for(header = unshield->header_list; header; )
     {
       Header* next = header->next;
-      int i;
 
-      unshield_free_string_buffers(header);
-
-			if (header->components)
-			{
-				for (i = 0; i < header->component_count; i++)
-					unshield_component_destroy(header->components[i]);
-				free(header->components);
-			}
-
-			if (header->file_groups)
-			{
-				for (i = 0; i < header->file_group_count; i++)
-					unshield_file_group_destroy(header->file_groups[i]);
-				free(header->file_groups);
-			}
-
-      if (header->file_descriptors)
-      {
-        for (i = 0; i < (int)header->cab.file_count; i++)
-          FREE(header->file_descriptors[i]);
-        free(header->file_descriptors);
-      }
-
-      FREE(header->file_table);
-      
-      FREE(header->data);
-      FREE(header);
+      unshield_header_destroy(header);
 
       header = next;
     }
