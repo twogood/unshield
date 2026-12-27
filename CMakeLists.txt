@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.27)
-project(unshield VERSION 1.6.2 LANGUAGES C)
+project(unshield VERSION 1.7.0 LANGUAGES C)
 
 if(POLICY CMP0207)
     cmake_policy(SET CMP0207 OLD) # normalized paths (since 4.3)
