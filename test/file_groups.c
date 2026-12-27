@@ -32,6 +32,7 @@ static void (*change)(uint8_t* descriptor);
 
 static void no_names(uint8_t* descriptor)
 {
+  memset(descriptor + GROUPS, 0, MAX_GROUPS * 4);
   put32(descriptor + COMPONENT, 0);
   put32(descriptor + 0x3e, GROUPS);          /* file group list */
   put32(descriptor + GROUPS + 4, GROUPS + 16); /* descriptor, all zero */
