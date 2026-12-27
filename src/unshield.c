@@ -364,6 +364,84 @@ static bool handle_parameters(
 	return true;
 }
 
+/** Check if a name in a path means the parent directory */
+static bool is_parent_directory(const char* name, size_t length)
+{
+  if (length < 2 || name[0] != '.' || name[1] != '.')
+    return false;
+
+#ifdef _WIN32
+  /* Windows ignores dots and spaces at the end of a name */
+  return strspn(name, ". ") >= length;
+#else
+  return length == 2;
+#endif
+}
+
+/** Check that a path does not lead out of the directory that it is relative to */
+static bool is_path_safe(const char* path)
+{
+  int depth = 0;
+
+  while (*path)
+  {
+    size_t length = strcspn(path, "/\\");
+
+    if (is_parent_directory(path, length))
+    {
+      if (--depth < 0)
+        return false;
+    }
+    else if (length > 1 || (length == 1 && path[0] != '.'))
+    {
+#ifdef _WIN32
+      if (strspn(path, ". ") < length)
+#endif
+        depth++;
+    }
+
+    path += length;
+    if (*path)
+      path++;
+  }
+
+  return true;
+}
+
+/**
+  Skip as many directories as there are in the output directory, which the
+  user has chosen. Returns NULL if they are not there, which can happen if the
+  encoding of the path has been converted.
+ */
+static const char* skip_output_directory(const char* path)
+{
+  const char* p = output_directory;
+
+  for (;;)
+  {
+    p = strchr(p, '/');
+    path = strchr(path, '/');
+    if (!path)
+      return NULL;
+    path++;
+    if (!p)
+      return path;
+    p++;
+  }
+}
+
+static bool check_path(const char* path)
+{
+  const char* relative = skip_output_directory(path);
+
+  if (relative && is_path_safe(relative))
+    return true;
+
+  fprintf(stderr, "\n\nExtraction failed.\n");
+  fprintf(stderr, "Possible directory traversal attack for: %s\n\n", path);
+  return false;
+}
+
 #ifdef __GLIBC__
 /** Both are absolute paths, as returned by realpath() */
 static bool is_inside_directory(const char* path, const char* directory)
@@ -500,7 +578,11 @@ static bool extract_file(Unshield* unshield, const char* prefix, int index)
     strcat(dirname, "/");
 #endif
 
-  make_sure_directory_exists(dirname);
+  if (!check_path(dirname))
+  {
+    success = false;
+    goto exit;
+  }
 
   snprintf(filename, path_max, "%s%s", 
       dirname, unshield_file_name(unshield, index));
@@ -524,6 +606,14 @@ static bool extract_file(Unshield* unshield, const char* prefix, int index)
     goto exit;
   }
 #endif
+
+  if (!check_path(filename))
+  {
+    success = false;
+    goto exit;
+  }
+
+  make_sure_directory_exists(dirname);
 
 #ifdef __GLIBC__
 #pragma GCC diagnostic push
@@ -597,6 +687,24 @@ static bool should_process_file(Unshield* unshield, int index)
   return false;
 }
 
+/** Check if a file should be used, and report it if its entry in the header is damaged */
+static bool is_file_usable(Unshield* unshield, int index)
+{
+  if (index < 0 || index >= unshield_file_count(unshield))
+    return false;
+
+  if (unshield_file_is_valid(unshield, index))
+    return true;
+
+  if (!unshield_file_name(unshield, index)) /* unused entries do have a name */
+  {
+    fprintf(stderr, "The header entry of file %i is damaged\n", index);
+    exit_status = 1;
+  }
+
+  return false;
+}
+
 static int extract_helper(Unshield* unshield, const char* prefix, int first, int last)/*{{{*/
 {
   int i;
@@ -604,7 +712,7 @@ static int extract_helper(Unshield* unshield, const char* prefix, int first, int
   
   for (i = first; i <= last; i++)
   {
-    if (unshield_file_is_valid(unshield, i) 
+    if (is_file_usable(unshield, i) 
         && should_process_file(unshield, i) 
         && extract_file(unshield, prefix, i))
       count++;
@@ -651,7 +759,7 @@ static int test_helper(Unshield* unshield, const char* prefix, int first, int la
   
   for (i = first; i <= last; i++)
   {
-    if (unshield_file_is_valid(unshield, i) && test_file(unshield, i))
+    if (is_file_usable(unshield, i) && test_file(unshield, i))
       count++;
   }
 
@@ -705,7 +813,7 @@ static int list_files_helper(Unshield* unshield, const char* prefix, int first, 
 
   for (i = first; i <= last; i++)
   {
-    if (unshield_file_is_valid(unshield, i) && should_process_file(unshield, i))
+    if (is_file_usable(unshield, i) && should_process_file(unshield, i))
     {
       bool has_prefix = prefix && prefix[0];
       const char* directory = unshield_directory_name(unshield, unshield_file_directory(unshield, i));
