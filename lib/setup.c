@@ -194,7 +194,16 @@ static bool get_field(const uint8_t* buffer, size_t size, size_t* position, unsi
     if (c >= 0x20 && c < 0x7f)
       text[length++] = (char)c;
     else
-      length += (size_t)snprintf(text + length, MAX_TEXT - length, "<%04x>", c);
+    {
+      static const char digits[] = "0123456789abcdef";
+
+      text[length++] = '<';
+      text[length++] = digits[c >> 12 & 15];
+      text[length++] = digits[c >> 8 & 15];
+      text[length++] = digits[c >> 4 & 15];
+      text[length++] = digits[c & 15];
+      text[length++] = '>';
+    }
   }
 
   return false;
@@ -530,6 +539,7 @@ void* unshield_setup_fopen_for_reading(UnshieldSetup* self, int index, const cha
   size_t length = get_prefix_length(self->first->name);
   SetupHandle* handle;
   char end[32];
+  bool ambiguous = false;
   unsigned i;
 
   snprintf(end, sizeof(end), "%i.%s", index, suffix);
@@ -551,6 +561,14 @@ void* unshield_setup_fopen_for_reading(UnshieldSetup* self, int index, const cha
     }
     if (!found)
       found = file;
+    else if (!equal_text(file->directory, found->directory, (size_t)-1))
+      ambiguous = true;
+  }
+
+  if (found && ambiguous && !equal_text(found->directory, self->first->directory, (size_t)-1))
+  {
+    unshield_error("%s contains several files with the name %s in different directories", self->filename, found->name);
+    return NULL;
   }
 
   if (!found)

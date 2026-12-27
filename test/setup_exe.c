@@ -247,6 +247,13 @@ int main(void)
     check_extract(open_installer(), false);
     add_file("Disk2\\", "data2.cab", volume2, sizeof(volume2));
     check_extract(open_installer(), true);
+    if (!use_wide) /* the UTF-16 list has room for three files */
+    {
+      add_file("Other\\", "data2.cab", volume2, sizeof(volume2));
+      check_extract(open_installer(), false);
+      add_file("Disk1\\", "data2.cab", volume2, sizeof(volume2));
+      check_extract(open_installer(), true);
+    }
 
     /* The header alone can be opened, but not with a size that does not fit in the file or in an integer. */
     static const char* const sizes[] = { "832", "833", "4294968128", "999999999999999", "18446744073709552448", "-1", "" };
