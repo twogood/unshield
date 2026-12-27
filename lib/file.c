@@ -594,7 +594,9 @@ static bool unshield_reader_read(UnshieldReader* reader, void* buffer, size_t si
     }
   }
 
-  if (reader->file_descriptor->flags & UNSHIELD_FILE_OBFUSCATED)
+  /* IS5 cabinets can have this flag set although the data is not obfuscated */
+  if (reader->unshield->header_list->major_version > 5 &&
+      (reader->file_descriptor->flags & UNSHIELD_FILE_OBFUSCATED))
     unshield_reader_deobfuscate(reader, buffer, size);
 
   success = true;
