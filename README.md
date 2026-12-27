@@ -93,8 +93,8 @@ If extraction fails, enable debug logging with `-D 3`:
 unshield -D 3 -d extracted-debug x data1.cab
 ```
 
-Some older InstallShield cabinets require the old-compression option,
-`-O`. If the cabinet uses that format, retry with:
+Some older InstallShield cabinets use an older compression format. Unshield
+normally detects this. If detection fails, select it with `-O`:
 
 ``` sh
 unshield -O -d extracted-old x data1.cab

@@ -7,6 +7,7 @@
 #endif
 #include "cabfile.h"
 #include "log.h"
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1072,6 +1073,103 @@ exit:
   FREE(output_buffer);
   return success;
 }
+
+/*
+ * Look at how the data of one file is divided into chunks.
+ *
+ * New compression: each chunk is preceded by its size in two bytes, so
+ * following the sizes ends exactly at the end of the data.
+ * Old compression: there are no sizes, but each chunk, and thus the data, ends
+ * with END_OF_CHUNK.
+ */
+typedef enum
+{
+  CHUNKS_UNKNOWN,
+  CHUNKS_NEW,
+  CHUNKS_OLD
+} ChunkFormat;
+
+static ChunkFormat unshield_detect_chunk_format(Unshield* unshield, FILE* file, long offset, long size)/*{{{*/
+{
+  uint8_t tail[sizeof(END_OF_CHUNK)];
+  long position = 0;
+
+  while (position < size)
+  {
+    uint8_t p[2];
+    uint16_t chunk_size;
+
+    if (unshield_fseek(unshield, file, offset + position, SEEK_SET) != 0 ||
+        sizeof(p) != unshield_fread(unshield, p, 1, sizeof(p), file))
+      return CHUNKS_UNKNOWN;
+
+    chunk_size = READ_UINT16(p);
+    if (chunk_size == 0)
+      break;
+
+    position += (long)sizeof(p) + chunk_size;
+  }
+
+  if (position == size)
+    return CHUNKS_NEW;
+
+  if (size < (long)sizeof(tail) ||
+      unshield_fseek(unshield, file, offset + size - (long)sizeof(tail), SEEK_SET) != 0 ||
+      sizeof(tail) != unshield_fread(unshield, tail, 1, sizeof(tail), file))
+    return CHUNKS_UNKNOWN;
+
+  return memcmp(tail, END_OF_CHUNK, sizeof(tail)) == 0 ? CHUNKS_OLD : CHUNKS_UNKNOWN;
+}/*}}}*/
+
+bool unshield_is_old_compression(Unshield* unshield)/*{{{*/
+{
+  int i;
+  int count;
+  bool external = false;
+
+  if (!unshield || !unshield->header_list || unshield->header_list->major_version > 5)
+    return false;
+
+  count = unshield_file_count(unshield);
+
+  for (i = 0; i < count; i++)
+  {
+    ChunkFormat format = CHUNKS_UNKNOWN;
+    UnshieldReader* reader;
+    long long volume_size;
+    FileDescriptor* fd = unshield_get_file_descriptor(unshield, i);
+
+    if (!fd || !(fd->flags & UNSHIELD_FILE_COMPRESSED) ||
+        (fd->flags & (UNSHIELD_FILE_SPLIT | UNSHIELD_FILE_OBFUSCATED | UNSHIELD_FILE_INVALID)) ||
+        (fd->link_flags & LINK_PREV) || !fd->data_offset || !fd->compressed_size)
+      continue;
+
+    reader = unshield_reader_create(unshield, i, fd);
+    if (!reader)
+      return false; /* missing volume: extraction will report it */
+
+    volume_size = unshield_fsize(unshield, reader->volume_file);
+    if (volume_size == (long long)fd->data_offset)
+      external = true;
+    /* Opening the volume can reveal that the file is split. */
+    else if (!(fd->flags & UNSHIELD_FILE_SPLIT) && volume_size <= LONG_MAX &&
+        (long long)fd->data_offset < volume_size &&
+        (long long)fd->compressed_size <= volume_size - (long long)fd->data_offset)
+      format = unshield_detect_chunk_format(unshield, reader->volume_file,
+          (long)fd->data_offset, (long)fd->compressed_size);
+
+    unshield_reader_destroy(reader);
+
+    if (format != CHUNKS_UNKNOWN)
+    {
+      unshield_trace("File %i uses %s compression", i, format == CHUNKS_OLD ? "old" : "new");
+      return format == CHUNKS_OLD;
+    }
+  }
+
+  /* Only unshield_file_save_old() can read files stored outside the cabinet. */
+  return external;
+}/*}}}*/
 
 static uint8_t* find_bytes(
     const uint8_t* buffer, size_t bufferSize, 
