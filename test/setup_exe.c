@@ -98,6 +98,13 @@ static Unshield* open_installer(void)
   return unshield_open("installer.bin");
 }
 
+static void check_opens(bool expected)
+{
+  Unshield* unshield = open_installer();
+  CHECK((unshield != NULL) == expected);
+  unshield_close(unshield);
+}
+
 /* InstallShield 5 cabinet set, with one uncompressed file that is split over two volumes */
 static void common_header(uint8_t* p)
 {
@@ -241,13 +248,14 @@ int main(void)
     add_file("Disk2\\", "data2.cab", volume2, sizeof(volume2));
     check_extract(open_installer(), true);
 
-    /* Sizes that do not fit in the file, or in any integer */
-    static const char* const sizes[] = { "70", "4294967365", "999999999999999", "18446744073709551685", "-1", "" };
+    /* The header alone can be opened, but not with a size that does not fit in the file or in an integer. */
+    static const char* const sizes[] = { "832", "833", "4294968128", "999999999999999", "18446744073709552448", "-1", "" };
+    CHECK(sizeof(header) == 832);
     for (unsigned i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i)
     {
       start_installer(use_wide, 1);
-      add_file_with_size("Disk1\\", "data1.cab", volume1, sizeof(volume1), sizes[i]);
-      CHECK(open_installer() == NULL);
+      add_file_with_size("Disk1\\", "data1.hdr", header, sizeof(header), sizes[i]);
+      check_opens(i == 0);
     }
 
     /* A volume cannot be read past its end. */
@@ -269,6 +277,13 @@ int main(void)
     add_file("b\\", "data1.cab", volume1, sizeof(volume1));
     add_file("b\\", "data1.hdr", header, sizeof(header));
     CHECK(open_installer() == NULL);
+
+    /* These directories differ only in a character that is not ASCII. */
+    start_installer(use_wide, 2);
+    add_file("\xe9\\", "data1.hdr", header, sizeof(header));
+    check_opens(true);
+    add_file("\xe8\\", "data1.hdr", header, sizeof(header));
+    check_opens(false);
   }
 
   /* The count in a UTF-16 list limits it. */
@@ -277,12 +292,19 @@ int main(void)
   add_file("", "data1.hdr", header, sizeof(header));
   CHECK(open_installer() == NULL);
 
-  /* Files with encoding, and a program without a list */
+  /* A program without a list, and with encoded files. Only the first may use a header next to it. */
   start_installer(false, 0);
+  check_opens(false);
+  {
+    FILE* file = fopen("installer1.hdr", "wb");
+    CHECK(file != NULL);
+    CHECK(fwrite(header, 1, sizeof(header), file) == sizeof(header));
+    CHECK(fclose(file) == 0);
+  }
+  check_opens(true);
   add("InstallShield\0\1\0", 16);
-  CHECK(open_installer() == NULL);
-  start_installer(false, 0);
-  CHECK(open_installer() == NULL);
+  check_opens(false);
+  CHECK(remove("installer1.hdr") == 0);
 
   CHECK(remove("installer.bin") == 0);
   CHECK(remove("output") == 0);

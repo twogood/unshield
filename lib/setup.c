@@ -18,6 +18,8 @@
 #define MAX_FILES         65535
 #define MAX_FIELD         520             /* characters */
 #define MAX_RECORD        (4 * 2 * MAX_FIELD)
+#define MAX_TEXT          (6 * MAX_FIELD) /* see get_field() */
+#define MAX_SIZE          0xffffffffu     /* Windows cannot run larger programs */
 
 typedef struct
 {
@@ -169,9 +171,10 @@ static uint64_t find_end_of_program(const UnshieldSetup* self, void* file)
   return end;
 }
 
-/** Get a NUL-terminated text. Everything but printable ASCII characters becomes a question mark. */
+/** Get a NUL-terminated text of up to MAX_TEXT bytes. Other characters than printable ASCII become <hex>. */
 static bool get_field(const uint8_t* buffer, size_t size, size_t* position, unsigned width, char* text)
 {
+  size_t length = 0;
   unsigned i;
 
   for (i = 0; i < MAX_FIELD && size - *position >= width; i++)
@@ -184,11 +187,14 @@ static bool get_field(const uint8_t* buffer, size_t size, size_t* position, unsi
 
     if (!c)
     {
-      text[i] = '\0';
+      text[length] = '\0';
       return true;
     }
 
-    text[i] = c >= 0x20 && c < 0x7f ? (char)c : '?';
+    if (c >= 0x20 && c < 0x7f)
+      text[length++] = (char)c;
+    else
+      length += (size_t)snprintf(text + length, MAX_TEXT - length, "<%04x>", c);
   }
 
   return false;
@@ -243,7 +249,7 @@ static bool add_file(UnshieldSetup* self, const char* path, const char* name, ui
 static int read_list(UnshieldSetup* self, void* file, uint64_t offset, unsigned width, unsigned max_count)
 {
   uint8_t buffer[MAX_RECORD];
-  char name[MAX_FIELD], path[MAX_FIELD], version[MAX_FIELD], size_text[MAX_FIELD];
+  char name[MAX_TEXT], path[MAX_TEXT], version[MAX_TEXT], size_text[MAX_TEXT];
   unsigned count;
 
   for (count = 0; count < max_count; count++)
@@ -263,7 +269,7 @@ static int read_list(UnshieldSetup* self, void* file, uint64_t offset, unsigned 
     offset += position;
 
     /* This also works for files that are too large for ftell() */
-    if (size && 1 != read_at(self, file, offset + size - 1, buffer, 1))
+    if (size > MAX_SIZE || (size && 1 != read_at(self, file, offset + size - 1, buffer, 1)))
     {
       unshield_error("%s: %s should have %s bytes but the file ends before that. It may be truncated.",
           self->filename, path, size_text);
@@ -290,7 +296,7 @@ static int read_list(UnshieldSetup* self, void* file, uint64_t offset, unsigned 
 /** Select the cabinet set to open. There must be exactly one. */
 static bool select_set(UnshieldSetup* self)
 {
-  unsigned i, j, count = 0;
+  unsigned i;
 
   for (i = 0; i < self->file_count; i++)
   {
@@ -299,26 +305,17 @@ static bool select_set(UnshieldSetup* self)
     if (!get_prefix_length(file->name))
       continue;
 
-    for (j = 0; j < i; j++)
-      if (is_same_set(file, &self->files[j]))
-        break;
-
-    if (j < i)
-      continue;
-
-    if (0 == count++)
+    if (!self->first)
       self->first = file;
-    else
+    else if (!is_same_set(file, self->first))
     {
-      if (count == 2)
-        unshield_error("%s contains several cabinet sets, which is not supported: %s%s",
-            self->filename, self->first->directory, self->first->name);
-      if (count <= 10)
-        unshield_error("%s also contains %s%s", self->filename, file->directory, file->name);
+      unshield_error("%s contains several cabinet sets, which is not supported: %s%s and %s%s",
+          self->filename, self->first->directory, self->first->name, file->directory, file->name);
+      return false;
     }
   }
 
-  if (count == 0)
+  if (!self->first)
   {
     unshield_error("%s contains no InstallShield cabinets%s", self->filename,
         self->truncated ? " before the place where it is truncated" : "");
@@ -327,7 +324,7 @@ static bool select_set(UnshieldSetup* self)
           self->filename);
   }
 
-  return count == 1;
+  return self->first != NULL;
 }
 
 /*
@@ -496,6 +493,7 @@ bool unshield_setup_detect(Unshield* unshield, const char* filename)
   if (0 == memcmp(start, "InstallShield", 14) || 0 == memcmp(start, "ISSetupStream", 14))
   {
     unshield_error("%s is an InstallShield installer with encoded files, which is not supported", filename);
+    success = false;
     goto exit;
   }
 
