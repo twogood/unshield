@@ -7,6 +7,7 @@ file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/split_volume)
 add_test(NAME split_volume COMMAND test_split_volume
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/split_volume)
 set_tests_properties(split_volume PROPERTIES TIMEOUT 10)
+set_property(TEST split_volume PROPERTY ENVIRONMENT_MODIFICATION PATH=path_list_append:$<TARGET_RUNTIME_DLL_DIRS:test_split_volume>)
 
 add_subdirectory(v0/avigomanager)
 add_subdirectory(v0/baldurs_gate_patch_v1_1_4315_international)
