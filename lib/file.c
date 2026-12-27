@@ -33,6 +33,12 @@
 
 static const uint8_t END_OF_CHUNK[4] = { 0x00, 0x00, 0xff, 0xff };
 
+/** Entries that are not used can contain anything */
+static bool is_used(const FileDescriptor* fd)
+{
+  return !(fd->flags & UNSHIELD_FILE_INVALID) && fd->name_offset && fd->data_offset;
+}
+
 static FileDescriptor* unshield_read_file_descriptor(Unshield* unshield, int index)
 {
   /* XXX: multi-volume support... */
@@ -41,14 +47,19 @@ static FileDescriptor* unshield_read_file_descriptor(Unshield* unshield, int ind
   uint8_t* saved_p = NULL;
   FileDescriptor* fd = NEW1(FileDescriptor);
 
+  if (!fd)
+    return NULL;
+
   switch (header->major_version)
   {
     case 0:
     case 5:
-      saved_p = p = header->data +
-          header->common.cab_descriptor_offset +
-          header->cab.file_table_offset +
-          header->file_table[header->cab.directory_count + index];
+      saved_p = p = unshield_header_get_buffer_checked(header,
+          (uint64_t)header->cab.file_table_offset +
+          header->file_table[header->cab.directory_count + index],
+          header->major_version == 5 ? 0x3a : 0x2a);
+      if (!p)
+        goto out_of_bounds;
 
 #if VERBOSE
       unshield_trace("File descriptor offset %i: %08x", index, p - header->data);
@@ -58,7 +69,6 @@ static FileDescriptor* unshield_read_file_descriptor(Unshield* unshield, int ind
 
       fd->name_offset       = READ_UINT32(p); p += 4;
       fd->directory_index   = READ_UINT16(p); p += 2;
-      UNSHIELD_ASSERT(fd->directory_index < unshield_directory_count(unshield));
 
       p += 2;
       fd->flags             = READ_UINT16(p); p += 2;
@@ -94,11 +104,13 @@ static FileDescriptor* unshield_read_file_descriptor(Unshield* unshield, int ind
     case 12:
     case 13:
     default:
-      saved_p = p = header->data +
-          header->common.cab_descriptor_offset +
-          header->cab.file_table_offset +
+      saved_p = p = unshield_header_get_buffer_checked(header,
+          (uint64_t)header->cab.file_table_offset +
           header->cab.file_table_offset2 +
-          index * 0x57;
+          (uint64_t)index * 0x57,
+          0x57);
+      if (!p)
+        goto out_of_bounds;
       
 #if VERBOSE
       unshield_trace("File descriptor offset: %08x", p - header->data);
@@ -111,7 +123,6 @@ static FileDescriptor* unshield_read_file_descriptor(Unshield* unshield, int ind
       p += 0x10;
       fd->name_offset       = READ_UINT32(p); p += 4;
       fd->directory_index   = READ_UINT16(p); p += 2;
-      UNSHIELD_ASSERT(fd->directory_index < unshield_directory_count(unshield));
 
       UNSHIELD_ASSERT((p - saved_p) == 0x40);
       
@@ -141,7 +152,18 @@ static FileDescriptor* unshield_read_file_descriptor(Unshield* unshield, int ind
         fd->compressed_size, fd->expanded_size);
   }
 
+  if (is_used(fd) && fd->directory_index >= unshield_directory_count(unshield))
+  {
+    unshield_error("File %i is in directory %i, which does not exist", index, fd->directory_index);
+    FREE(fd);
+  }
+
   return fd;
+
+out_of_bounds:
+  unshield_error("Descriptor of file %i is outside the header", index);
+  FREE(fd);
+  return NULL;
 }
 
 static FileDescriptor* unshield_get_file_descriptor(Unshield* unshield, int index)
@@ -157,11 +179,36 @@ static FileDescriptor* unshield_get_file_descriptor(Unshield* unshield, int inde
 
   if (!header->file_descriptors)
     header->file_descriptors = calloc(header->cab.file_count, sizeof(FileDescriptor*));
+  if (!header->file_descriptors)
+    return NULL;
 
   if (!header->file_descriptors[index])
     header->file_descriptors[index] = unshield_read_file_descriptor(unshield, index);
 
   return header->file_descriptors[index];
+}
+
+/** Follow the links to previous files. Returns -1 if they do not end. */
+static int unshield_get_first_link(Unshield* unshield, int index)
+{
+  int count = unshield_file_count(unshield);
+  int current = index;
+  int i;
+
+  for (i = 0; i < count; i++)
+  {
+    FileDescriptor* fd = unshield_get_file_descriptor(unshield, current);
+    if (!fd)
+      return -1;
+
+    if (!(fd->link_flags & LINK_PREV))
+      return current;
+
+    current = (int)fd->link_previous;
+  }
+
+  unshield_error("The links from file %i are cyclic", index);
+  return -1;
 }
 
 int unshield_file_count (Unshield* unshield)/*{{{*/
@@ -186,11 +233,15 @@ const char* unshield_file_name (Unshield* unshield, int index)/*{{{*/
     /* XXX: multi-volume support... */
     Header* header = unshield->header_list;
 
-    return unshield_get_utf8_string(header, 
-        header->data +
-        header->common.cab_descriptor_offset +
-        header->cab.file_table_offset +
-        fd->name_offset);
+    uint64_t offset = (uint64_t)header->cab.file_table_offset + fd->name_offset;
+    const char* name = offset <= UINT32_MAX ? unshield_header_get_string(header, (uint32_t)offset) : NULL;
+
+    if (!name && !is_used(fd))
+      return "";
+
+    if (!name)
+      unshield_error("Name of file %i is outside the header", index);
+    return name;
   }
     
   unshield_warning("Failed to get file descriptor %i", index);
@@ -208,13 +259,10 @@ bool unshield_file_is_valid(Unshield* unshield, int index)
   if (!(fd = unshield_get_file_descriptor(unshield, index)))
     goto exit;
 
-  if (fd->flags & UNSHIELD_FILE_INVALID)
+  if (!is_used(fd))
     goto exit;
 
-  if (!fd->name_offset)
-    goto exit;
-
-  if (!fd->data_offset)
+  if (!unshield_file_name(unshield, index))
     goto exit;
 
   is_valid = true;
@@ -789,7 +837,9 @@ bool unshield_file_save (Unshield* unshield, int index, const char* filename)/*{
 
   if (file_descriptor->link_flags & LINK_PREV)
   {
-    success = unshield_file_save(unshield, file_descriptor->link_previous, filename);
+    int first = unshield_get_first_link(unshield, index);
+    if (first >= 0)
+      success = unshield_file_save(unshield, first, filename);
     goto exit;
   }
 
@@ -959,7 +1009,6 @@ int unshield_file_directory(Unshield* unshield, int index)/*{{{*/
   FileDescriptor* fd = unshield_get_file_descriptor(unshield, index);
   if (fd)
   {
-    UNSHIELD_ASSERT(fd->directory_index < unshield_directory_count(unshield));
     return fd->directory_index;
   }
   else
@@ -1023,7 +1072,9 @@ bool unshield_file_save_raw(Unshield* unshield, int index, const char* filename)
 
   if (file_descriptor->link_flags & LINK_PREV)
   {
-    success = unshield_file_save_raw(unshield, file_descriptor->link_previous, filename);
+    int first = unshield_get_first_link(unshield, index);
+    if (first >= 0)
+      success = unshield_file_save_raw(unshield, first, filename);
     goto exit;
   }
 
@@ -1245,7 +1296,9 @@ bool unshield_file_save_old(Unshield* unshield, int index, const char* filename)
 
   if (file_descriptor->link_flags & LINK_PREV)
   {
-    success = unshield_file_save_old(unshield, file_descriptor->link_previous, filename);
+    int first = unshield_get_first_link(unshield, index);
+    if (first >= 0)
+      success = unshield_file_save_old(unshield, first, filename);
     goto exit;
   }
 
