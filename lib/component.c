@@ -19,34 +19,37 @@ const char* unshield_component_name(Unshield* unshield, int index)
     return NULL;
 }
 
-/* Check that data at an offset from the cabinet descriptor is inside the header */
-static bool unshield_header_contains(Header* header, uint32_t offset, uint32_t size)
-{
-  uint64_t start = (uint64_t)header->common.cab_descriptor_offset + offset;
-
-  return start <= header->size && size <= header->size - start;
-}
-
 UnshieldComponent* unshield_component_new(Header* header, uint32_t offset)
 {
-  UnshieldComponent* self;
-  uint8_t* p = unshield_header_get_buffer(header, offset);
+  const uint32_t skip =
+    (header->major_version == 0 || header->major_version == 5) ? 0x6c : 0x6b;
+  /* name offset, skipped data, file group count and file group table offset */
+  const size_t record_size = 4 + skip + 2 + 4;
+  UnshieldComponent* self = NEW1(UnshieldComponent);
+  uint8_t* p = unshield_header_get_buffer_checked(header, offset, record_size);
+  uint32_t name_offset;
   uint32_t file_group_table_offset;
-  uint32_t skip = header->major_version == 0 || header->major_version == 5 ? 0x6c : 0x6b;
   unsigned i;
 
-  /* name offset, skipped data, file group count and file group table offset */
-  if (!p || !unshield_header_contains(header, offset, 4 + skip + 2 + 4))
-  {
-    unshield_error("Component descriptor is outside the header");
-    return NULL;
-  }
-
-  self = NEW1(UnshieldComponent);
   if (!self)
     return NULL;
 
-  self->name = unshield_header_get_string(header, READ_UINT32(p)); p += 4;
+  if (!p)
+  {
+    unshield_error("Component descriptor (offset %08x) is out of bounds "
+        "for header of %lu bytes", offset, (unsigned long)header->size);
+    unshield_component_destroy(self);
+    return NULL;
+  }
+
+  name_offset = READ_UINT32(p); p += 4;
+  self->name = unshield_header_get_string(header, name_offset);
+  if (name_offset && !self->name) /* An offset of zero means that there is no name */
+  {
+    unshield_error("Component name (offset %08x) is out of bounds", offset);
+    unshield_component_destroy(self);
+    return NULL;
+  }
 
   p += skip;
 
@@ -56,10 +59,14 @@ UnshieldComponent* unshield_component_new(Header* header, uint32_t offset)
   if (self->file_group_count == 0)
     return self;
 
-  if (!file_group_table_offset ||
-      !unshield_header_contains(header, file_group_table_offset, self->file_group_count * 4))
+  p = file_group_table_offset
+    ? unshield_header_get_buffer_checked(header, file_group_table_offset,
+        (size_t)self->file_group_count * 4)
+    : NULL;
+  if (!p)
   {
-    unshield_error("Table of %u file groups is outside the header", self->file_group_count);
+    unshield_error("Table of %u file groups (offset %08x) is out of bounds",
+        self->file_group_count, file_group_table_offset);
     unshield_component_destroy(self);
     return NULL;
   }
@@ -71,12 +78,16 @@ UnshieldComponent* unshield_component_new(Header* header, uint32_t offset)
     return NULL;
   }
 
-  p = unshield_header_get_buffer(header, file_group_table_offset);
-
   for (i = 0; i < self->file_group_count; i++)
   {
-    self->file_group_names[i] = unshield_header_get_string(header, READ_UINT32(p)); 
-    p += 4;
+    name_offset = READ_UINT32(p); p += 4;
+    self->file_group_names[i] = unshield_header_get_string(header, name_offset);
+    if (name_offset && !self->file_group_names[i])
+    {
+      unshield_error("File group name (component offset %08x) is out of bounds", offset);
+      unshield_component_destroy(self);
+      return NULL;
+    }
   }
 
   return self;

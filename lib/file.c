@@ -637,6 +637,12 @@ static UnshieldReader* unshield_reader_create_external(/*{{{*/
     reader->index             = index;
     reader->file_descriptor   = file_descriptor;
 
+    if (!directory_and_filename || !directory_name || !file_name)
+    {
+        unshield_error("Failed to get the path of file %i", index);
+        goto exit;
+    }
+
     snprintf(directory_and_filename, path_max, "%s/%s/%s", base_directory_name, directory_name, file_name);
 
     reader->volume_file = fopen(directory_and_filename, "rb");
