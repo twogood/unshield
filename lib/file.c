@@ -605,9 +605,7 @@ exit:
 }/*}}}*/
 
 int copy_file(Unshield* unshield, FILE* infile, FILE* outfile) {
-#define SIZE (1024*1024)
-
-    char buffer[SIZE];
+    char buffer[16*1024]; /* keep it small, the default stack is only 1 MB with MSVC */
     size_t bytes;
 
     while (0 < (bytes = unshield_fread(unshield, buffer, 1, sizeof(buffer), infile)))
@@ -660,6 +658,12 @@ static UnshieldReader* unshield_reader_create_external(/*{{{*/
         if (diff > 0) {
             diff = MIN(sizeof(END_OF_CHUNK), diff);
             temporary_file = tmpfile();
+            if (!temporary_file)
+            {
+                unshield_error("Failed to create temporary file");
+                FCLOSE(unshield, reader->volume_file);
+                goto exit;
+            }
             copy_file(reader->unshield, reader->volume_file, temporary_file);
             fwrite(END_OF_CHUNK + sizeof(END_OF_CHUNK) - diff, 1, diff, temporary_file);
             fseek(temporary_file, 0, SEEK_SET);
