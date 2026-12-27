@@ -48,12 +48,15 @@ struct _Header
   StringBuffer* string_buffer;
 };
 
+typedef struct _UnshieldSetup UnshieldSetup;
+
 struct _Unshield
 {
   Header* header_list;
   char* filename_pattern;
   const UnshieldIoCallbacks* io_callbacks;
   void* io_userdata;
+  UnshieldSetup* setup; /* if the cabinets are in a single-file installer */
 };
 
 /*
@@ -70,6 +73,15 @@ void unshield_component_destroy(UnshieldComponent* self);
 
 UnshieldFileGroup* unshield_file_group_new(Header* header, uint32_t offset);
 void unshield_file_group_destroy(UnshieldFileGroup* self);
+
+
+/*
+   Internal functions for single-file installers (setup.exe)
+ */
+
+bool unshield_setup_detect(Unshield* unshield, const char* filename);
+void* unshield_setup_fopen_for_reading(UnshieldSetup* self, int index, const char* suffix);
+void unshield_setup_destroy(UnshieldSetup* self);
 
 
 /*

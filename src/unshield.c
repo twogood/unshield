@@ -222,7 +222,8 @@ static void show_usage(const char* name)
       "\tx             Extract files\n"
       "\n"
       "Other:\n"
-      "\tCABFILE       The file to list or extract contents of\n"
+      "\tCABFILE       The file to list or extract contents of. Can also be\n"
+      "\t                a single-file installer (setup.exe) with a cabinet in it\n"
       "\tFILENAME...   Optionally specify names of specific files to extract"
 #if HAVE_FNMATCH
       " (wildcards are supported)"
@@ -773,6 +774,8 @@ int main(int argc, char* const argv[])
   if (!unshield)
   {
     fprintf(stderr, "Failed to open %s as an InstallShield Cabinet File\n", cab_file_name);
+    if (log_level < UNSHIELD_LOG_LEVEL_ERROR)
+      fprintf(stderr, "Use -D 1 to see why\n");
     goto exit;
   }
 

@@ -83,6 +83,14 @@ unshield l data1.cab
 unshield -d extracted x data1.cab
 ```
 
+Some single-file installers (`setup.exe`) contain the cabinet. Unshield can
+open those that store their files without encoding, without unpacking them
+first:
+
+``` sh
+unshield -d extracted x setup.exe
+```
+
 See `unshield -h` or the [manual page](man/unshield.1) for more options.
 
 ### Troubleshooting extraction failures

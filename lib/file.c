@@ -1248,6 +1248,12 @@ bool unshield_file_save_old(Unshield* unshield, int index, const char* filename)
 
   if (unshield_fsize(unshield, reader->volume_file) == (long)file_descriptor->data_offset)
   {
+      if (unshield->setup)
+      {
+        unshield_error("File %i (%s) is stored outside the cabinet, which is not supported inside an installer",
+            index, unshield_file_name(unshield, index));
+        goto exit;
+      }
       unshield_error("File %i is not inside the cabinet. Trying external file!", index);
       unshield_reader_destroy(reader);
       reader = unshield_reader_create_external(unshield, index, file_descriptor);
