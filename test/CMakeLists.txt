@@ -45,6 +45,7 @@ add_test(NAME timestamps
         -DUNSHIELD=$<TARGET_FILE:unshield>
         -DPROBE=$<TARGET_FILE:test_timestamps>
         -DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/timestamps
+        -DPOINTER_SIZE=${CMAKE_SIZEOF_VOID_P}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/timestamps.cmake)
 set_tests_properties(timestamps PROPERTIES ENVIRONMENT "TZ=UTC0"
     ENVIRONMENT_MODIFICATION PATH=path_list_append:$<TARGET_RUNTIME_DLL_DIRS:test_timestamps>)

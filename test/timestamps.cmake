@@ -11,6 +11,9 @@ endfunction()
 
 # DOS date/time: 2024-06-15 12:34:56, zero date, invalid calendar/time fields.
 foreach(case valid valid_midnight valid_leap valid_1980 valid_2099 missing missing_zero month day february leap_century hour minute second)
+    if(case STREQUAL "valid_2099" AND POINTER_SIZE EQUAL 4)
+        continue() # time_t can be 32 bits, which ends in 2038
+    endif()
     set(date 0x58cf)
     set(time 0x645c)
     set(expected missing)
@@ -64,7 +67,7 @@ foreach(case valid valid_midnight valid_leap valid_1980 valid_2099 missing missi
     else()
         set(expected_text "${expected}")
     endif()
-    if(NOT output MATCHES " 5  ${expected_text}  group.files.test.txt")
+    if(NOT output MATCHES " 5  ${expected_text}  group\\\\files\\\\test\\.txt")
         message(FATAL_ERROR "${expected_text} is not in the list: ${output}")
     endif()
     if(NOT expected STREQUAL "missing")
@@ -78,7 +81,7 @@ endforeach()
 
 # Without -t, the list is as it always was
 run("${UNSHIELD}" l data1.cab)
-if(NOT output MATCHES " 5  group.files.test.txt")
+if(NOT output MATCHES " 5  group\\\\files\\\\test\\.txt")
     message(FATAL_ERROR "The list has changed: ${output}")
 endif()
 
