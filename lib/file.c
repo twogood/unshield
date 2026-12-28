@@ -647,6 +647,18 @@ int copy_file(Unshield* unshield, FILE* infile, FILE* outfile) {
 
 static void unshield_reader_destroy(UnshieldReader* reader);
 
+/* Does the cabinet say that its files are next to it? */
+static bool has_external_files(const Unshield* unshield)
+{
+  return unshield->header_list->major_version <= 5 &&
+      (unshield->header_list->common.volume_info & VOLUME_INFO_EXTERNAL_FILES) != 0;
+}
+
+static bool is_empty(const FileDescriptor* fd)
+{
+  return fd->expanded_size == 0 && fd->compressed_size == 0;
+}
+
 /*
  * Files next to the cabinet are in the folder of their file group, if it has one.
  */
@@ -714,8 +726,13 @@ static UnshieldReader* unshield_reader_create_external(/*{{{*/
     reader->volume_file = unshield_open_external(unshield, index, directory_name, file_name);
     if (!reader->volume_file)
     {
-        unshield_error("File %i (%s) is not inside the cabinet, and was not found next to it",
-            index, get_name_for_message(unshield, index));
+        if (has_external_files(unshield))
+            unshield_error("The files of this cabinet are next to it, but file %i (%s) was not found there",
+                index, get_name_for_message(unshield, index));
+        else
+            unshield_error("The cabinet ends before file %i (%s), so it is probably cut off. "
+                "The file was not found next to it either",
+                index, get_name_for_message(unshield, index));
         goto exit;
     }
 
@@ -826,15 +843,22 @@ static void unshield_reader_destroy(UnshieldReader* reader)/*{{{*/
 
 #define BUFFER_SIZE (64*1024)
 
-/** A file that starts where the volume ends is stored next to the cabinet, unless it is empty */
-static bool is_outside_cabinet(UnshieldReader* reader)
+/** A file starts where the volume ends, or after that. An empty file may do so. */
+static bool is_after_volume(UnshieldReader* reader)
 {
   const FileDescriptor* fd = reader->file_descriptor;
+  long long volume_size;
 
-  if (fd->expanded_size == 0 && fd->compressed_size == 0)
+  if (is_empty(fd))
     return false;
 
-  return unshield_fsize(reader->unshield, reader->volume_file) == (long)fd->data_offset;
+  volume_size = unshield_fsize(reader->unshield, reader->volume_file);
+
+  /* The offset of a split file can be for another volume. */
+  if (fd->flags & UNSHIELD_FILE_SPLIT)
+    return volume_size == (long long)fd->data_offset;
+
+  return volume_size >= 0 && (uint64_t)volume_size <= fd->data_offset;
 }
 
 /*
@@ -883,6 +907,12 @@ bool unshield_file_save (Unshield* unshield, int index, const char* filename)/*{
     goto exit;
   }
 
+  if (has_external_files(unshield) && !is_empty(file_descriptor))
+  {
+    success = unshield_file_save_old(unshield, index, filename);
+    goto exit;
+  }
+
   reader = unshield_reader_create(unshield, index, file_descriptor);
   if (!reader)
   {
@@ -890,7 +920,7 @@ bool unshield_file_save (Unshield* unshield, int index, const char* filename)/*{
     goto exit;
   }
 
-  if (is_outside_cabinet(reader))
+  if (is_after_volume(reader))
   {
     /* This also reads files next to the cabinet, which do not depend on its compression. */
     if (unshield->header_list->major_version <= 5 && !unshield->setup)
@@ -1131,7 +1161,7 @@ bool unshield_file_save_raw(Unshield* unshield, int index, const char* filename)
     goto exit;
   }
 
-  if (is_outside_cabinet(reader))
+  if ((has_external_files(unshield) && !is_empty(file_descriptor)) || is_after_volume(reader))
   {
     unshield_error("File %i is not inside the cabinet.", index);
     goto exit;
@@ -1249,6 +1279,10 @@ bool unshield_is_old_compression(Unshield* unshield)/*{{{*/
   if (!unshield || !unshield->header_list || unshield->header_list->major_version > 5)
     return false;
 
+  /* Only unshield_file_save_old() can read files stored outside the cabinet. */
+  if (has_external_files(unshield))
+    return true;
+
   count = unshield_file_count(unshield);
 
   for (i = 0; i < count; i++)
@@ -1286,7 +1320,6 @@ bool unshield_is_old_compression(Unshield* unshield)/*{{{*/
     }
   }
 
-  /* Only unshield_file_save_old() can read files stored outside the cabinet. */
   return external;
 }/*}}}*/
 
@@ -1394,6 +1427,7 @@ bool unshield_file_save_old(Unshield* unshield, int index, const char* filename)
   unsigned int bytes_left;
   uLong total_written = 0;
   UnshieldReader* reader = NULL;
+  bool is_external;
   FileDescriptor* file_descriptor;
 
   if (!unshield)
@@ -1419,14 +1453,20 @@ bool unshield_file_save_old(Unshield* unshield, int index, const char* filename)
     goto exit;
   }
 
-  reader = unshield_reader_create(unshield, index, file_descriptor);
-  if (!reader)
+  is_external = has_external_files(unshield) && !is_empty(file_descriptor);
+  if (!is_external)
   {
-    unshield_error("Failed to create data reader for file %i", index);
-    goto exit;
+    reader = unshield_reader_create(unshield, index, file_descriptor);
+    if (!reader)
+    {
+      unshield_error("Failed to create data reader for file %i", index);
+      goto exit;
+    }
+
+    is_external = is_after_volume(reader);
   }
 
-  if (is_outside_cabinet(reader))
+  if (is_external)
   {
       if (unshield->setup)
       {

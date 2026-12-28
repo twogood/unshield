@@ -22,6 +22,9 @@ typedef struct
   uint32_t cab_descriptor_size;     /* 10 */
 } CommonHeader;
 
+/* Bit in volume_info, seen up to InstallShield 5: all files are next to the cabinet */
+#define VOLUME_INFO_EXTERNAL_FILES 0x20
+
 
 typedef struct
 {

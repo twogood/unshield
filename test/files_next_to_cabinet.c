@@ -1,5 +1,6 @@
 /* InstallShield 5: files that are stored next to the cabinet, not inside it */
 #include <libunshield.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +30,27 @@ static const char* const IN_FOLDER = "cabinet/DISC/Sub/dir/FILE.TXT";
 static const char* const NO_FOLDER = "cabinet/dir/file.txt";
 static const char* const OUTSIDE = "file.txt";
 static uint8_t content[LENGTH + 1];
+
+static uint8_t volume_info;  /* 0x20: the files are next to the cabinet */
+static uint32_t data_offset; /* SIZE is where the cabinet ends */
+static bool is_missing_reported;
+static bool is_cut_off_reported;
+
+static void log_handler(void* userdata, int level, const char* file, int line, const char* format, va_list ap)
+{
+  char message[500];
+
+  (void)userdata; (void)file; (void)line;
+  if (level != UNSHIELD_LOG_LEVEL_ERROR)
+    return;
+
+  vsnprintf(message, sizeof(message), format, ap);
+  fprintf(stderr, "%s\n", message);
+  if (strstr(message, "The files of this cabinet are next to it, but file 0 (file.txt) was not found there"))
+    is_missing_reported = true;
+  if (strstr(message, "The cabinet ends before file 0 (file.txt), so it is probably cut off"))
+    is_cut_off_reported = true;
+}
 
 static void put32(uint8_t* p, uint32_t value)
 {
@@ -92,6 +114,7 @@ static bool save(const char* folder, const char* directory, uint8_t flags)
   memset(header, 0, sizeof(header));
   put32(header, 0x28635349);
   put32(header + 4, 0x01005201);
+  header[8] = volume_info;
   put32(header + 12, DESCRIPTOR);
   put32(header + 16, SIZE - DESCRIPTOR);
   put32(descriptor + 0x0c, FILE_TABLE);
@@ -112,13 +135,15 @@ static bool save(const char* folder, const char* directory, uint8_t flags)
   entry[8] = flags;
   put32(entry + 0x0a, LENGTH);
   put32(entry + 0x0e, LENGTH);
-  put32(entry + 0x26, SIZE);
+  put32(entry + 0x26, data_offset);
   write_file("cabinet/data1.cab", header, SIZE);
 
   unshield = unshield_open("cabinet/data1.cab");
   CHECK(unshield != NULL);
-  CHECK(unshield_is_old_compression(unshield));
+  if (volume_info || data_offset == SIZE)
+    CHECK(unshield_is_old_compression(unshield));
   remove("output");
+  is_missing_reported = is_cut_off_reported = false;
   success = unshield_file_save_old(unshield, 0, "output");
   CHECK(unshield_file_save(unshield, 0, NULL) == success);
   unshield_close(unshield);
@@ -142,15 +167,27 @@ int main(void)
   remove(NO_FOLDER);
   write_file(OUTSIDE, content, LENGTH);
 
+  unshield_set_log_handler(log_handler, NULL);
+
   /* flags: 0 is not compressed, 4 is compressed. Equal sizes mean that it is not. */
-  for (uint8_t flags = 0; flags <= 4; flags += 4)
+  for (unsigned i = 0; i < 8; ++i)
   {
+    uint8_t flags = i & 1 ? 4 : 0;
+
+    /* The cabinet says that its files are next to it: then the offset does not matter.
+       Otherwise the file starts where the cabinet ends, or after that. */
+    volume_info = i & 2 ? 0x20 : 0;
+    data_offset = i & 4 ? SIZE : volume_info ? 100 : SIZE + 1000;
+
     CHECK(!save(NULL, "dir", flags));
+    CHECK(is_missing_reported == (volume_info != 0));
+    CHECK(is_cut_off_reported == (volume_info == 0));
     CHECK(!save("Disc\\sub", "dir", flags));
 
     /* The folder of the file group, with other upper and lower case */
     write_file(IN_FOLDER, content, LENGTH);
     CHECK(save("Disc\\sub", "dir", flags));
+    CHECK(!is_missing_reported && !is_cut_off_reported);
     CHECK(save("Disc\\sub\\", "DIR", flags));
     CHECK(save("Disc", "sub\\dir", flags));
     CHECK(save(NULL, "disc\\sub\\dir", flags));
