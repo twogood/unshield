@@ -75,6 +75,9 @@ void unshield_component_destroy(UnshieldComponent* self);
 UnshieldFileGroup* unshield_file_group_new(Header* header, uint32_t offset);
 void unshield_file_group_destroy(UnshieldFileGroup* self);
 
+/* Folder on the disc for files of this group that are stored next to the cabinet, or NULL */
+const char* unshield_file_group_folder(const UnshieldFileGroup* self);
+
 
 /*
    Internal functions for single-file installers (setup.exe)
@@ -92,6 +95,7 @@ void unshield_setup_destroy(UnshieldSetup* self);
 char *unshield_get_base_directory_name(Unshield *unshield);
 long int unshield_get_path_max(Unshield* unshield);
 FILE* unshield_fopen_for_reading(Unshield* unshield, int index, const char* suffix);
+FILE* unshield_fopen_next_to_cabinet(Unshield* unshield, const char* folder, const char* directory, const char* name);
 long long unshield_fsize(Unshield* unshield, FILE* file);
 bool unshield_read_common_header(uint8_t** buffer, CommonHeader* common);
 

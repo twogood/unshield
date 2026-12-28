@@ -31,6 +31,8 @@
 #define ror8(x,n)   (((x) >> ((int)(n))) | ((x) << (8 - (int)(n))))
 #define rol8(x,n)   (((x) << ((int)(n))) | ((x) >> (8 - (int)(n))))
 
+#define BUFFER_SIZE (64*1024)
+
 static const uint8_t END_OF_CHUNK[4] = { 0x00, 0x00, 0xff, 0xff };
 
 /** Entries that are not used can contain anything */
@@ -327,6 +329,9 @@ typedef struct
   VolumeHeader      volume_header;
   unsigned          volume_bytes_left;
   unsigned          obfuscation_offset;
+  bool              is_compressed; /* the flag of the file can be wrong */
+  bool              is_external;    /* the file is next to the cabinet, not in a volume */
+  unsigned          missing_marker_bytes; /* the file ends without this part of END_OF_CHUNK */
 } UnshieldReader;
 
 static bool unshield_reader_open_volume(UnshieldReader* reader, int volume)/*{{{*/
@@ -336,6 +341,13 @@ static bool unshield_reader_open_volume(UnshieldReader* reader, int volume)/*{{{
   uint64_t volume_bytes_left_compressed;
   uint64_t volume_bytes_left_expanded;
   CommonHeader common_header;
+
+  if (reader->is_external)
+  {
+    unshield_error("File %u (%s) next to the cabinet ends too early",
+        reader->index, get_name_for_message(reader->unshield, reader->index));
+    return false;
+  }
 
 next_volume:
 #if VERBOSE >= 2
@@ -633,16 +645,103 @@ exit:
   return success;
 }/*}}}*/
 
-int copy_file(Unshield* unshield, FILE* infile, FILE* outfile) {
-    char buffer[16*1024]; /* keep it small, the default stack is only 1 MB with MSVC */
-    size_t bytes;
+static void unshield_reader_destroy(UnshieldReader* reader);
 
-    while (0 < (bytes = unshield_fread(unshield, buffer, 1, sizeof(buffer), infile)))
-        unshield_fwrite(unshield, buffer, 1, bytes, outfile);
-
-    return 0;
+/* Does the cabinet say that its files are next to it? */
+static bool has_external_files(const Unshield* unshield)
+{
+  return unshield->header_list->major_version <= 5 &&
+      (unshield->header_list->common.volume_info & VOLUME_INFO_EXTERNAL_FILES) != 0;
 }
 
+static bool is_empty(const FileDescriptor* fd)
+{
+  return fd->expanded_size == 0 && fd->compressed_size == 0;
+}
+
+/*
+ * Files next to the cabinet are in the folder of their file group, if it has one.
+ */
+static FILE* unshield_open_external(Unshield* unshield, int index, const char* directory, const char* name)/*{{{*/
+{
+    int i;
+
+    for (i = 0; i < unshield_file_group_count(unshield); i++)
+    {
+        const UnshieldFileGroup* group = unshield_file_group_get(unshield, i);
+        const char* folder = unshield_file_group_folder(group);
+
+        if (folder && *folder && group->first_file <= index && index <= group->last_file)
+        {
+            FILE* file = unshield_fopen_next_to_cabinet(unshield, folder, directory, name);
+            if (file)
+                return file;
+        }
+    }
+
+    return unshield_fopen_next_to_cabinet(unshield, NULL, directory, name);
+}/*}}}*/
+
+/*
+ * Is a file next to the cabinet really compressed, if its sizes do not tell?
+ * Then the data ends with END_OF_CHUNK and has the right size when it is
+ * decompressed. Other files can have the same end.
+ */
+static bool can_be_inflated(Unshield* unshield, FILE* file, const FileDescriptor* fd)/*{{{*/
+{
+    uint8_t tail[sizeof(END_OF_CHUNK)];
+    uint64_t bytes_left = fd->compressed_size;
+    uint64_t total = 0;
+    Bytef* buffer = NULL;
+    z_stream stream;
+    bool is_end_reached = false;
+    bool result = false;
+
+    if (bytes_left < sizeof(tail) || bytes_left > LONG_MAX ||
+        unshield_fseek(unshield, file, (long)(bytes_left - sizeof(tail)), SEEK_SET) != 0 ||
+        sizeof(tail) != unshield_fread(unshield, tail, 1, sizeof(tail), file) ||
+        memcmp(tail, END_OF_CHUNK, sizeof(tail)) != 0 ||
+        unshield_fseek(unshield, file, 0, SEEK_SET) != 0)
+        goto exit;
+
+    memset(&stream, 0, sizeof(stream));
+    buffer = malloc(2 * BUFFER_SIZE);
+    if (!buffer || inflateInit2(&stream, -MAX_WBITS) != Z_OK)
+        goto exit;
+
+    while (!is_end_reached && total <= fd->expanded_size)
+    {
+        int status;
+
+        if (stream.avail_in == 0 && bytes_left > 0)
+        {
+            size_t size = MIN(bytes_left, BUFFER_SIZE);
+            if (size != unshield_fread(unshield, buffer, 1, size, file))
+                break;
+            bytes_left -= size;
+            stream.next_in = buffer;
+            stream.avail_in = (uInt)size;
+        }
+
+        stream.next_out = buffer + BUFFER_SIZE;
+        stream.avail_out = BUFFER_SIZE;
+        status = inflate(&stream, Z_SYNC_FLUSH);
+        if (status != Z_OK && status != Z_STREAM_END && status != Z_BUF_ERROR)
+            break;
+
+        total += BUFFER_SIZE - stream.avail_out;
+        is_end_reached = status == Z_STREAM_END ||
+            (stream.avail_in == 0 && bytes_left == 0 && stream.avail_out > 0);
+    }
+
+    inflateEnd(&stream);
+    result = is_end_reached && total == fd->expanded_size;
+
+exit:
+    free(buffer);
+    unshield_fseek(unshield, file, 0, SEEK_SET);
+    return result;
+}/*}}}*/
 
 static UnshieldReader* unshield_reader_create_external(/*{{{*/
         Unshield* unshield,
@@ -652,9 +751,8 @@ static UnshieldReader* unshield_reader_create_external(/*{{{*/
     bool success = false;
     const char* file_name = unshield_file_name(unshield, index);
     const char* directory_name = unshield_directory_name(unshield, file_descriptor->directory_index);
-    char* base_directory_name = unshield_get_base_directory_name(unshield);
-    long int path_max = unshield_get_path_max(unshield);
-    char* directory_and_filename = malloc(path_max);
+    long long file_size;
+    long long missing;
 
     UnshieldReader* reader = NEW1(UnshieldReader);
     if (!reader)
@@ -664,68 +762,72 @@ static UnshieldReader* unshield_reader_create_external(/*{{{*/
     reader->index             = index;
     reader->file_descriptor   = file_descriptor;
 
-    if (!directory_and_filename || !directory_name || !file_name)
+    if (!directory_name || !file_name)
     {
         unshield_error("Failed to get the path of file %i", index);
         goto exit;
     }
 
-    snprintf(directory_and_filename, path_max, "%s/%s/%s", base_directory_name, directory_name, file_name);
-
-    reader->volume_file = fopen(directory_and_filename, "rb");
+    reader->volume_file = unshield_open_external(unshield, index, directory_name, file_name);
     if (!reader->volume_file)
     {
-        unshield_error("Failed to open input file %s", directory_and_filename);
+        if (has_external_files(unshield))
+            unshield_error("The files of this cabinet are next to it, but file %i (%s) was not found there",
+                index, get_name_for_message(unshield, index));
+        else
+            unshield_error("The cabinet ends before file %i (%s), so it is probably cut off. "
+                "The file was not found next to it either",
+                index, get_name_for_message(unshield, index));
         goto exit;
     }
 
-    if (file_descriptor->flags & UNSHIELD_FILE_COMPRESSED) {
-        long file_size = FSIZE(unshield, reader->volume_file);
-        FILE *temporary_file = NULL;
+    file_size = unshield_fsize(unshield, reader->volume_file);
+    if (file_size < -1)
+        file_size += 1LL << 32; /* a file of 2 GB or more, where long has 32 bits */
+    missing = (long long)file_descriptor->compressed_size - file_size;
 
-        /*
-         * Normally the compressed data is nicely terminated with end of chunk marker 00 00 ff ff but not always
-         * This seem to happen for small files where the compressed size and expanded size are almost the same.
-         * Workaround: Create a temporary file with the correct end of chunk.
-         */
+    /* Files are often stored as they are, also when they are marked as compressed.
+       Then both sizes are the same. A small file can also have the same size
+       when it really is compressed, but then it can be decompressed, or only
+       a part of the end of chunk marker is missing. */
+    reader->is_external = true;
+    reader->is_compressed = (file_descriptor->flags & UNSHIELD_FILE_COMPRESSED) &&
+        (file_descriptor->compressed_size != file_descriptor->expanded_size ||
+         (missing > 0 && missing <= (long long)sizeof(END_OF_CHUNK)) ||
+         can_be_inflated(unshield, reader->volume_file, file_descriptor));
 
-        long diff = file_descriptor->compressed_size - file_size;
-        if (diff > 0) {
-            diff = MIN(sizeof(END_OF_CHUNK), diff);
-            temporary_file = tmpfile();
-            if (!temporary_file)
-            {
-                unshield_error("Failed to create temporary file");
-                FCLOSE(unshield, reader->volume_file);
-                goto exit;
-            }
-            copy_file(reader->unshield, reader->volume_file, temporary_file);
-            fwrite(END_OF_CHUNK + sizeof(END_OF_CHUNK) - diff, 1, diff, temporary_file);
-            fseek(temporary_file, 0, SEEK_SET);
+    /* There can be more data after a compressed file. If it is larger than the
+       expanded file, it can also be cut off at the size of the expanded file. */
+    if (file_size != (long long)file_descriptor->expanded_size &&
+        (!reader->is_compressed || missing > (long long)sizeof(END_OF_CHUNK)))
+    {
+        unshield_error("File %i (%s) next to the cabinet has %lld bytes, but should have %lld",
+            index, get_name_for_message(unshield, index), file_size,
+            (long long)(reader->is_compressed ? file_descriptor->compressed_size : file_descriptor->expanded_size));
+        goto exit;
+    }
 
-            fclose(reader->volume_file);
-            reader->volume_file = temporary_file;
-
-            reader->volume_bytes_left = file_size + diff;
-        }
-        else {
-            reader->volume_bytes_left = file_descriptor->compressed_size;
-        }
+    if (!reader->is_compressed) {
+        reader->volume_bytes_left = file_descriptor->expanded_size;
+    }
+    else if (missing > 0) {
+        /* Normally the compressed data ends with an end of chunk marker, but it
+           can miss a part of it. This seems to happen for small files, where
+           both sizes are almost the same. */
+        reader->volume_bytes_left = (unsigned)file_size;
+        reader->missing_marker_bytes = (unsigned)MIN((long long)sizeof(END_OF_CHUNK), missing);
     }
     else {
-        reader->volume_bytes_left = file_descriptor->expanded_size;
+        reader->volume_bytes_left = file_descriptor->compressed_size;
     }
 
     success = true;
 
 exit:
-    FREE(base_directory_name);
-    FREE(directory_and_filename);
-
     if (success)
         return reader;
 
-    FREE(reader);
+    unshield_reader_destroy(reader);
     return NULL;
 }
 
@@ -743,6 +845,7 @@ static UnshieldReader* unshield_reader_create(/*{{{*/
   reader->unshield          = unshield;
   reader->index             = index;
   reader->file_descriptor   = file_descriptor;
+  reader->is_compressed     = (file_descriptor->flags & UNSHIELD_FILE_COMPRESSED) != 0;
 
   if (!unshield_reader_open_volume(reader, file_descriptor->volume))
   {
@@ -770,17 +873,23 @@ static void unshield_reader_destroy(UnshieldReader* reader)/*{{{*/
   }
 }/*}}}*/
 
-#define BUFFER_SIZE (64*1024)
 
-/** A file that starts where the volume ends is stored next to the cabinet, unless it is empty */
-static bool is_outside_cabinet(UnshieldReader* reader)
+/** A file starts where the volume ends, or after that. An empty file may do so. */
+static bool is_after_volume(UnshieldReader* reader)
 {
   const FileDescriptor* fd = reader->file_descriptor;
+  long long volume_size;
 
-  if (fd->expanded_size == 0 && fd->compressed_size == 0)
+  if (is_empty(fd))
     return false;
 
-  return unshield_fsize(reader->unshield, reader->volume_file) == (long)fd->data_offset;
+  volume_size = unshield_fsize(reader->unshield, reader->volume_file);
+
+  /* The offset of a split file can be for another volume. */
+  if (fd->flags & UNSHIELD_FILE_SPLIT)
+    return volume_size == (long long)fd->data_offset;
+
+  return volume_size >= 0 && (uint64_t)volume_size <= fd->data_offset;
 }
 
 /*
@@ -829,6 +938,12 @@ bool unshield_file_save (Unshield* unshield, int index, const char* filename)/*{
     goto exit;
   }
 
+  if (has_external_files(unshield) && !is_empty(file_descriptor))
+  {
+    success = unshield_file_save_old(unshield, index, filename);
+    goto exit;
+  }
+
   reader = unshield_reader_create(unshield, index, file_descriptor);
   if (!reader)
   {
@@ -836,8 +951,14 @@ bool unshield_file_save (Unshield* unshield, int index, const char* filename)/*{
     goto exit;
   }
 
-  if (is_outside_cabinet(reader))
+  if (is_after_volume(reader))
   {
+    /* This also reads files next to the cabinet, which do not depend on its compression. */
+    if (unshield->header_list->major_version <= 5 && !unshield->setup)
+    {
+      success = unshield_file_save_old(unshield, index, filename);
+      goto exit;
+    }
     unshield_error("File %i is not inside the cabinet.", index);
     goto exit;
   }
@@ -1071,7 +1192,7 @@ bool unshield_file_save_raw(Unshield* unshield, int index, const char* filename)
     goto exit;
   }
 
-  if (is_outside_cabinet(reader))
+  if ((has_external_files(unshield) && !is_empty(file_descriptor)) || is_after_volume(reader))
   {
     unshield_error("File %i is not inside the cabinet.", index);
     goto exit;
@@ -1189,6 +1310,10 @@ bool unshield_is_old_compression(Unshield* unshield)/*{{{*/
   if (!unshield || !unshield->header_list || unshield->header_list->major_version > 5)
     return false;
 
+  /* Only unshield_file_save_old() can read files stored outside the cabinet. */
+  if (has_external_files(unshield))
+    return true;
+
   count = unshield_file_count(unshield);
 
   for (i = 0; i < count; i++)
@@ -1226,7 +1351,6 @@ bool unshield_is_old_compression(Unshield* unshield)/*{{{*/
     }
   }
 
-  /* Only unshield_file_save_old() can read files stored outside the cabinet. */
   return external;
 }/*}}}*/
 
@@ -1264,7 +1388,16 @@ static bool unshield_inflate_old(/*{{{*/
   {
     size_t size;
 
-    if (stream.avail_in == 0 && bytes_left > 0)
+    if (stream.avail_in == 0 && bytes_left > 0 &&
+        reader->volume_bytes_left == 0 && reader->missing_marker_bytes > 0)
+    {
+      size = reader->missing_marker_bytes;
+      memcpy(input_buffer, END_OF_CHUNK + sizeof(END_OF_CHUNK) - size, size);
+      reader->missing_marker_bytes = 0;
+      stream.next_in = input_buffer;
+      stream.avail_in = (uInt)size;
+    }
+    else if (stream.avail_in == 0 && bytes_left > 0)
     {
       if (reader->volume_bytes_left == 0 && !unshield_reader_open_volume(reader, reader->volume + 1))
       {
@@ -1334,6 +1467,7 @@ bool unshield_file_save_old(Unshield* unshield, int index, const char* filename)
   unsigned int bytes_left;
   uLong total_written = 0;
   UnshieldReader* reader = NULL;
+  bool is_external;
   FileDescriptor* file_descriptor;
 
   if (!unshield)
@@ -1359,14 +1493,20 @@ bool unshield_file_save_old(Unshield* unshield, int index, const char* filename)
     goto exit;
   }
 
-  reader = unshield_reader_create(unshield, index, file_descriptor);
-  if (!reader)
+  is_external = has_external_files(unshield) && !is_empty(file_descriptor);
+  if (!is_external)
   {
-    unshield_error("Failed to create data reader for file %i", index);
-    goto exit;
+    reader = unshield_reader_create(unshield, index, file_descriptor);
+    if (!reader)
+    {
+      unshield_error("Failed to create data reader for file %i", index);
+      goto exit;
+    }
+
+    is_external = is_after_volume(reader);
   }
 
-  if (is_outside_cabinet(reader))
+  if (is_external)
   {
       if (unshield->setup)
       {
@@ -1374,12 +1514,11 @@ bool unshield_file_save_old(Unshield* unshield, int index, const char* filename)
             index, get_name_for_message(unshield, index));
         goto exit;
       }
-      unshield_error("File %i is not inside the cabinet. Trying external file!", index);
+      unshield_trace("File %i is not inside the cabinet. Trying external file!", index);
       unshield_reader_destroy(reader);
       reader = unshield_reader_create_external(unshield, index, file_descriptor);
       if (!reader)
       {
-          unshield_error("Failed to create data reader for file %i", index);
           goto exit;
       }
   }
@@ -1400,7 +1539,7 @@ bool unshield_file_save_old(Unshield* unshield, int index, const char* filename)
   unshield_trace("Bytes to write: %i", bytes_left);
 #endif
 
-  if (file_descriptor->flags & UNSHIELD_FILE_COMPRESSED)
+  if (reader->is_compressed)
   {
     if (!unshield_inflate_old(reader, input_buffer, output_buffer, output, filename, &total_written))
       goto exit;
