@@ -379,21 +379,13 @@ static bool append_path(Unshield* unshield, char* path, size_t path_max, const c
   return true;
 }
 
-/* folder may be NULL. It can start with one "..", if the cabinet is in a directory of its own on the disc. */
-FILE* unshield_fopen_next_to_cabinet(Unshield* unshield, const char* folder, const char* directory, const char* name)
+/* start is relative to the directory of the cabinet, folder may be NULL */
+static FILE* fopen_below(Unshield* unshield, const char* start, const char* folder, const char* directory, const char* name)
 {
   size_t path_max = (size_t)unshield_get_path_max(unshield);
   char* base = unshield_get_base_directory_name(unshield);
   char* path = malloc(path_max);
   FILE* result = NULL;
-  const char* start = "";
-
-  if (folder && folder[0] == '.' && folder[1] == '.' &&
-      (folder[2] == '\0' || folder[2] == '/' || folder[2] == '\\'))
-  {
-    start = "/..";
-    folder += 2;
-  }
 
   if (base && path && strlen(base) + strlen(start) < path_max)
   {
@@ -411,4 +403,21 @@ FILE* unshield_fopen_next_to_cabinet(Unshield* unshield, const char* folder, con
   free(path);
   free(base);
   return result;
+}
+
+/* folder may be NULL. It can start with one "..", if the cabinet is in a directory of its own on the disc. */
+FILE* unshield_fopen_next_to_cabinet(Unshield* unshield, const char* folder, const char* directory, const char* name)
+{
+  if (folder && folder[0] == '.' && folder[1] == '.' &&
+      (folder[2] == '\0' || folder[2] == '/' || folder[2] == '\\'))
+    return fopen_below(unshield, "/..", folder + 2, directory, name);
+
+  return fopen_below(unshield, "", folder, directory, name);
+}
+
+/* folder is from the root of the disc, which is where the cabinet is, or one directory up */
+FILE* unshield_fopen_on_disc(Unshield* unshield, const char* folder, const char* name)
+{
+  FILE* file = fopen_below(unshield, "", folder, "", name);
+  return file ? file : fopen_below(unshield, "/..", folder, "", name);
 }

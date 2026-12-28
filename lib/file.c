@@ -58,7 +58,7 @@ static FileDescriptor* unshield_read_file_descriptor(Unshield* unshield, int ind
     case 5:
       saved_p = p = unshield_header_get_buffer_checked(header,
           (uint64_t)header->cab.file_table_offset +
-          header->file_table[header->cab.directory_count + index],
+          header->file_table[header->cab.directory_count + header->cab.source_folder_count + index],
           header->major_version == 5 ? 0x3a : 0x2a);
       if (!p)
         goto out_of_bounds;
@@ -71,8 +71,7 @@ static FileDescriptor* unshield_read_file_descriptor(Unshield* unshield, int ind
 
       fd->name_offset       = READ_UINT32(p); p += 4;
       fd->directory_index   = READ_UINT16(p); p += 2;
-
-      p += 2;
+      fd->source_folder_index = READ_UINT16(p); p += 2;
       fd->flags             = READ_UINT16(p); p += 2;
 
       fd->expanded_size     = READ_UINT32(p); p += 4;
@@ -659,12 +658,36 @@ static bool is_empty(const FileDescriptor* fd)
   return fd->expanded_size == 0 && fd->compressed_size == 0;
 }
 
+/* The folder on the disc where the file is, or NULL if the cabinet has no such folders */
+static const char* unshield_source_folder(Unshield* unshield, int index)
+{
+  Header* header = unshield->header_list;
+  const FileDescriptor* fd = unshield_get_file_descriptor(unshield, index);
+  uint64_t offset;
+
+  if (!fd || fd->source_folder_index >= header->cab.source_folder_count)
+    return NULL;
+
+  offset = (uint64_t)header->cab.file_table_offset +
+           header->file_table[header->cab.directory_count + fd->source_folder_index];
+
+  return offset <= 0xffffffffu ? unshield_header_get_string(header, (uint32_t)offset) : NULL;
+}
+
 /*
  * Files next to the cabinet are in the folder of their file group, if it has one.
  */
 static FILE* unshield_open_external(Unshield* unshield, int index, const char* directory, const char* name)/*{{{*/
 {
+    const char* source_folder = unshield_source_folder(unshield, index);
     int i;
+
+    if (source_folder)
+    {
+        FILE* file = unshield_fopen_on_disc(unshield, source_folder, name);
+        if (file)
+            return file;
+    }
 
     for (i = 0; i < unshield_file_group_count(unshield); i++)
     {
@@ -771,7 +794,7 @@ static UnshieldReader* unshield_reader_create_external(/*{{{*/
     reader->volume_file = unshield_open_external(unshield, index, directory_name, file_name);
     if (!reader->volume_file)
     {
-        if (has_external_files(unshield))
+        if (has_external_files(unshield) || unshield->header_list->cab.source_folder_count > 0)
             unshield_error("The files of this cabinet are next to it, but file %i (%s) was not found there",
                 index, get_name_for_message(unshield, index));
         else

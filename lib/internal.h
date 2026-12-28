@@ -96,6 +96,7 @@ char *unshield_get_base_directory_name(Unshield *unshield);
 long int unshield_get_path_max(Unshield* unshield);
 FILE* unshield_fopen_for_reading(Unshield* unshield, int index, const char* suffix);
 FILE* unshield_fopen_next_to_cabinet(Unshield* unshield, const char* folder, const char* directory, const char* name);
+FILE* unshield_fopen_on_disc(Unshield* unshield, const char* folder, const char* name);
 long long unshield_fsize(Unshield* unshield, FILE* file);
 bool unshield_read_common_header(uint8_t** buffer, CommonHeader* common);
 

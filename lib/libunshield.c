@@ -161,9 +161,18 @@ static bool unshield_get_cab_descriptor(Header* header)
     header->cab.file_table_size     = READ_UINT32(p); p += 4;
     header->cab.file_table_size2    = READ_UINT32(p); p += 4;
     header->cab.directory_count     = READ_UINT32(p); p += 4;
-    p += 8;
+    p += 2;
+    header->cab.source_folder_count = READ_UINT16(p); p += 2;
+    p += 4;
     header->cab.file_count          = READ_UINT32(p); p += 4;
     header->cab.file_table_offset2  = READ_UINT32(p); p += 4;
+
+    /* The file table can have source folders between the directories and the
+       files. Only trust the count if it agrees with where the files start. */
+    if (header->major_version > 5 ||
+        header->cab.file_table_offset2 != sizeof(uint32_t) *
+        ((uint64_t)header->cab.directory_count + header->cab.source_folder_count))
+      header->cab.source_folder_count = 0;
 
     UNSHIELD_ASSERT((p - (header->data + header->common.cab_descriptor_offset)) == 0x30);
 
@@ -206,6 +215,7 @@ static bool unshield_get_file_table(Header* header)
   uint64_t start = (uint64_t)header->common.cab_descriptor_offset +
                    (uint64_t)header->cab.file_table_offset;
   uint64_t count = (uint64_t)header->cab.directory_count +
+                   (uint64_t)header->cab.source_folder_count +
                    (uint64_t)header->cab.file_count;
   uint64_t bytes = count * (uint64_t)sizeof(uint32_t);
   uint8_t* p;
