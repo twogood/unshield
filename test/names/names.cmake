@@ -55,7 +55,7 @@ function(check_list text)
     endif()
 endfunction()
 
-if(HAS_CP932)
+if(HAS_ENCODINGS)
     check(japanese "" "Names are read as CP932" "Program Files/dir/能力/タ.txt" "Program Files/dir/能力/ｱ.txt")
     check_list("Program Files\\dir\\能力\\タ.txt\n" l)
     check_list("testing: タ.txt\n" t)
@@ -64,18 +64,20 @@ if(HAS_CP932)
         check(mixed "-e ${encoding}" "" "Files/タ.txt" "Files/ダ.txt")
         check(japanese "-e ${encoding}" "" "Program Files/dir/能力/タ.txt" "Program Files/dir/能力/ｱ.txt")
     endforeach()
+
+    check(western "" "Names are read as CP1252"
+        "_Program_Files/sub dir._/[1]/Gruß.txt" "_Program_Files/sub dir._/[1]/€.txt"
+        "_Program_Files/sub dir._/[1]/%81.txt" "_Program_Files/sub dir._/[1]/‚.txt"
+        "_Program_Files/sub dir._/[1]/a_b_.txt" "_Program_Files/sub dir._/[1]/end._"
+        "_Program_Files/sub dir._/[1]/tab%09.txt")
+    check_list("<Program>Files\\sub dir. \\[1]\\a:b?.txt\n" l)
+    check_list("<Program>Files\n" g)
+
+    check(none "" "Names are read as CP1252" "Files/é.txt")
+    check(none "-L" "Names are read as CP1252" "files/é.txt")
+else()
+    check(none "" "Use -e" "Files/%E9.txt")
 endif()
-
-check(western "" "Names are read as CP1252"
-    "_Program_Files/sub dir._/[1]/Gruß.txt" "_Program_Files/sub dir._/[1]/€.txt"
-    "_Program_Files/sub dir._/[1]/%81.txt" "_Program_Files/sub dir._/[1]/‚.txt"
-    "_Program_Files/sub dir._/[1]/a_b_.txt" "_Program_Files/sub dir._/[1]/end._"
-    "_Program_Files/sub dir._/[1]/tab%09.txt")
-check_list("<Program>Files\\sub dir. \\[1]\\a:b?.txt\n" l)
-check_list("<Program>Files\n" g)
-
-check(none "" "Names are read as CP1252" "Files/é.txt")
-check(none "-L" "Names are read as CP1252" "files/é.txt")
 
 # The encoding cannot be known, but the files get different names
 check(mixed "" "Use -e" "Files/%83^.txt" "Files/%83_.txt")
@@ -83,6 +85,24 @@ check(mixed "" "Use -e" "Files/%83^.txt" "Files/%83_.txt")
 if(NOT CMAKE_HOST_WIN32) # where these names are not possible
     check(same "-R" "" "My Files/step pavement/a?.txt"
         "My Files/step pavement/a*.txt" "My Files/step pavement/b.txt")
+    if(HAS_ENCODINGS)
+        check(same "-R -e CP1252" "" "My Files/step pavement/a?.txt"
+            "My Files/step pavement/a*.txt" "My Files/step pavement/b.txt")
+        check(none "-R -e CP1252" "" "Files/é.txt")
+    endif()
+
+    # A link leads out of the output directory. Only glibc has what is needed to check this.
+    if(HAS_GLIBC)
+        run(${MAKE_CABINET} same)
+        file(MAKE_DIRECTORY ${WORK_DIR}/outside "${WORK_DIR}/link")
+        file(CREATE_LINK ../outside "${WORK_DIR}/link/My Files" SYMBOLIC)
+        execute_process(COMMAND ${UNSHIELD} -d link x data1.cab
+            WORKING_DIRECTORY ${WORK_DIR} RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE errors)
+        file(GLOB files ${WORK_DIR}/outside/*)
+        if(result EQUAL 0 OR files OR NOT errors MATCHES "directory traversal")
+            message(SEND_ERROR "Exit code ${result} for a link, created ${files}: ${errors}")
+        endif()
+    endif()
 endif()
 
 # Different names that become the same: the last file is kept, with a warning

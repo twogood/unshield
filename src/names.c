@@ -168,12 +168,12 @@ void names_close(void)
 }
 
 /** Decode one character. Returns how many bytes it has, or 0 if it is not valid. */
-static size_t decode(const char* input, char** output)
+static size_t decode(const char* input, size_t size, char** output)
 {
   WCHAR wide[2];
   int length, count;
 
-  for (length = 1; length <= 4 && input[length - 1]; length++)
+  for (length = 1; length <= 4 && (size_t)length <= size; length++)
   {
     if (length == 1 && IsDBCSLeadByteEx(code_page, (BYTE)input[0]))
       continue;
@@ -195,10 +195,10 @@ static iconv_t descriptor = (iconv_t)-1;
 static char backslash[MAX_EXPANSION + 1];
 
 /** Decode as much as possible. Returns how many bytes that is, and the next one is not valid. */
-static size_t decode(const char* input, char** output)
+static size_t decode(const char* input, size_t size, char** output)
 {
   char* from = (char*)input;
-  size_t from_left = strlen(input);
+  size_t from_left = size;
   size_t to_left = from_left * MAX_EXPANSION;
   size_t length = strlen(backslash);
   char* p = *output;
@@ -231,7 +231,7 @@ static bool open_encoding(const char* name)
   if (descriptor == (iconv_t)-1)
     return false;
 
-  decode("\\", &end);
+  decode("\\", 1, &end);
   *end = '\0';
   is_encoding_open = true;
   return true;
@@ -257,9 +257,10 @@ void names_close(void)
 {
 }
 
-static size_t decode(const char* input, char** output)
+static size_t decode(const char* input, size_t size, char** output)
 {
   (void)input;
+  (void)size;
   (void)output;
   return 0;
 }
@@ -270,11 +271,11 @@ bool names_open(Unshield* unshield, const char* encoding, bool is_raw)
 {
   unsigned selected;
 
+  is_raw_name = is_raw;
   is_unicode_name = unshield_is_unicode(unshield);
   if (encoding && !is_unicode_name)
     return open_encoding(encoding);
 
-  is_raw_name = is_raw;
   if (is_raw || is_unicode_name)
     return true;
 
@@ -303,30 +304,36 @@ static void print_hint(void)
 /** Convert to UTF-8. Use free() for the result. */
 static char* decode_name(const char* name)
 {
-  char* result = malloc(strlen(name) * MAX_EXPANSION + 1);
-  char* output = result;
+  size_t length = strlen(name);
+  const char* end = name + length;
+  char* result;
+  char* output;
   const char* p;
 
+  if (length > SIZE_MAX / 16) /* leave room for more characters in name_to_utf8() */
+    return NULL;
+  result = malloc(length * MAX_EXPANSION + 1);
   if (!result)
     return NULL;
+  output = result;
 
   for (p = name; *p && !(*p & 0x80); p++)
     ;
-  if (!*p || is_raw_name || is_unicode_name)
+  if (!*p || is_unicode_name || (is_raw_name && !is_encoding_open))
     return strcpy(result, name);
 
   print_hint();
-  while (*name)
+  while (name < end)
   {
     size_t used = 0;
 
     if (is_encoding_open)
-      used = decode(name, &output);
+      used = decode(name, (size_t)(end - name), &output);
     else if (!(*name & 0x80))
       *output++ = *name, used = 1;
 
     name += used;
-    if (used == 0 && *name) /* different names must stay different */
+    if (used == 0) /* different names must stay different */
       output += sprintf(output, "%%%02X", (unsigned char)*name++);
   }
   *output = '\0';
@@ -362,19 +369,19 @@ static bool clean_name(const char* name, char* output, size_t size, bool is_path
     if (c == '\0')
       break;
 
-    if (c == 0xc2 && (unsigned char)name[1] < 0xa0) /* U+0080 to U+009F */
+    if (is_raw_name)
+      is_control = false;
+    else if (c == 0xc2 && (unsigned char)name[1] >= 0x80 && (unsigned char)name[1] < 0xa0)
     {
-      is_control = true;
-      c = (unsigned char)name[1];
-      if (!is_raw_name)
-        name++;
+      is_control = true; /* U+0080 to U+009F */
+      c = (unsigned char)*++name;
     }
 
-    if (end - output <= 3)
+    if (end - output <= (is_control ? 3 : 1))
       return false;
 
     if (is_raw_name)
-      *output++ = c == '/' ? '/' : *name;
+      *output++ = (char)c;
     else if (is_control)
       output += sprintf(output, "%%%02X", c);
     else if (is_path && strchr("<>:\"|?*", c))

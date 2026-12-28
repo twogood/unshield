@@ -408,6 +408,41 @@ static bool is_inside_directory(const char* path, const char* directory)
 }
 #endif
 
+/** Check that links do not lead out of the output directory. If a part of the path does
+    not exist, the parts before it are checked. */
+static bool check_real_path(const char* path)
+{
+#ifdef __GLIBC__
+  /* GNU extension: if a file does not exist, the buffer has the path up to there */
+#ifdef PATH_MAX
+  char real_path[PATH_MAX];
+  char real_output_directory[PATH_MAX];
+#else
+  char real_path[4096];
+  char real_output_directory[4096];
+#endif
+
+  make_sure_directory_exists(output_directory);
+  if (!realpath(output_directory, real_output_directory) ||
+      (!realpath(path, real_path) && errno != ENOENT))
+  {
+    fprintf(stderr, "Failed to check the path '%s': %s\n", path, strerror(errno));
+    return false;
+  }
+
+  if (!is_inside_directory(real_path, real_output_directory))
+  {
+    fprintf(stderr, "\n\nExtraction failed.\n");
+    fprintf(stderr, "Possible directory traversal attack for: %s\n", path);
+    fprintf(stderr, "To be placed at: %s\n\n", real_path);
+    return false;
+  }
+#else
+  (void)path;
+#endif
+  return true;
+}
+
 /** Creates an empty file with a new name in a directory. The name is short,
     because the names of the extracted files can be as long as possible.
     mode is what it should have when it is complete, or -1 for no change. */
@@ -534,8 +569,6 @@ static bool extract_file(Unshield* unshield, const char* prefix, int index)
   const char* directory = junk_paths ? NULL :
     unshield_directory_name(unshield, unshield_file_directory(unshield, index));
   long int path_max;
-  char* real_output_directory;
-  char* real_filename;
 
   #ifdef PATH_MAX
     path_max = PATH_MAX;
@@ -545,13 +578,10 @@ static bool extract_file(Unshield* unshield, const char* prefix, int index)
       path_max = 4096;
   #endif
 
-  real_output_directory = malloc(path_max);
-  real_filename = malloc(path_max);
   dirname = malloc(path_max);
   filename = malloc(path_max);
   temporary = malloc(path_max);
-  if (real_output_directory == NULL || real_filename == NULL ||
-      dirname == NULL || filename == NULL || temporary == NULL)
+  if (dirname == NULL || filename == NULL || temporary == NULL)
   {
     fprintf(stderr,"Unable to allocate memory.");
     success=false;
@@ -580,25 +610,12 @@ static bool extract_file(Unshield* unshield, const char* prefix, int index)
   strcpy(dirname, filename);
   *(strrchr(dirname, '/') + 1) = '\0';
 
-  make_sure_directory_exists(dirname);
-
-#ifdef __GLIBC__
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-result"
-  /* use GNU extension to return non-existing files to real_output_directory */
-  realpath(output_directory, real_output_directory);
-  realpath(filename, real_filename);
-#pragma GCC diagnostic pop
-  if (!is_inside_directory(real_filename, real_output_directory))
-  {
-    fprintf(stderr, "\n\nExtraction failed.\n");
-    fprintf(stderr, "Error: %s (%d).\n", strerror(errno), errno);
-    fprintf(stderr, "Possible directory traversal attack for: %s\n", filename);
-    fprintf(stderr, "To be placed at: %s\n\n", real_filename);
-    success = false;
+  /* Check before folders are created, and again when all parts of the path exist */
+  if (!check_real_path(filename))
     goto exit;
-  }
-#endif
+  make_sure_directory_exists(dirname);
+  if (!check_real_path(filename))
+    goto exit;
 
   printf("  extracting: %s\n", filename);
 
@@ -643,8 +660,6 @@ exit:
       unlink(temporary);
     exit_status = 1;
   }
-  free(real_filename);
-  free(real_output_directory);
   free(dirname);
   free(filename);
   free(temporary);
