@@ -25,7 +25,8 @@ enum
   DIRECTORY  = 16,     /* these are from the file table */
   NAME       = 32,
   ENTRY      = 48,
-  SIZE       = DESCRIPTOR + FILE_TABLE + ENTRY + 0x3a,
+  SOURCE     = 112,
+  SIZE       = DESCRIPTOR + FILE_TABLE + SOURCE + 48,
   LENGTH     = 1000
 };
 
@@ -36,7 +37,9 @@ static uint8_t content[LENGTH + 1];
 
 static uint8_t volume_info;  /* 0x20: the files are next to the cabinet */
 static uint32_t compressed_size = LENGTH;
+static bool is_count_wrong;  /* the count of source folders does not agree with the file table */
 static uint32_t data_offset; /* SIZE is where the cabinet ends */
+static const char* source_folder;  /* from the root of the disc, or NULL */
 static bool is_missing_reported;
 static bool is_cut_off_reported;
 static bool is_wrong_size_reported;
@@ -187,6 +190,22 @@ static bool save(const char* folder, const char* directory, uint8_t flags)
   }
   put32(table, DIRECTORY);
   put32(table + 4, ENTRY);
+  if (source_folder)
+  {
+    /* The source folders are between the directories and the files. */
+    descriptor[0x22] = 2;
+    put32(descriptor + 0x2c, 3 * 4);
+    put32(table + 4, NAME);
+    put32(table + 8, SOURCE);
+    put32(table + 12, ENTRY);
+    entry[6] = 1;
+    strcpy((char*)table + SOURCE, source_folder);
+  }
+  else if (is_count_wrong)
+  {
+    descriptor[0x22] = 2;
+    put32(descriptor + 0x2c, 4);
+  }
   strcpy((char*)table + DIRECTORY, directory);
   strcpy((char*)table + NAME, "file.txt");
   put32(entry, NAME);
@@ -281,6 +300,31 @@ int main(void)
     CHECK(!save("Disc\\..\\..", "", flags));
     CHECK(!save(NULL, "..", flags));
     CHECK(!save(NULL, "dir/../..", flags));
+  }
+
+  /* A cabinet with source folders */
+  volume_info = 0;
+  data_offset = SIZE;
+  for (uint8_t flags = 0; flags <= 4; flags += 4)
+  {
+    source_folder = "\\disc\\sub\\dir";
+    CHECK(!save(NULL, "other", flags));
+    CHECK(is_missing_reported && !is_cut_off_reported);
+
+    write_file(IN_FOLDER, content, LENGTH);
+    CHECK(save(NULL, "other", flags));
+    source_folder = "\\Cabinet\\Disc\\sub\\dir";
+    CHECK(save(NULL, "other", flags));
+    source_folder = "\\cabinet\\missing";
+    CHECK(!save(NULL, "other", flags));
+    source_folder = "\\cabinet\\..";
+    CHECK(!save(NULL, "other", flags));
+
+    source_folder = NULL;
+    is_count_wrong = true;
+    CHECK(save("Disc\\sub", "dir", flags));
+    is_count_wrong = false;
+    CHECK(remove(IN_FOLDER) == 0);
   }
 
   /* Really compressed, also when there is more data after it. */
