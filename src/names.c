@@ -7,27 +7,17 @@
 #ifdef HAVE_CONFIG_H
 #include "lib/unshield_config.h"
 #endif
-#ifdef HAVE_ICONV
-#include <iconv.h>
-#endif
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#elif defined(HAVE_ICONV)
+#include <iconv.h>
 #endif
 
 #define CP_WESTERN 1252
 
-/* The longest character: 4 bytes in GB 18030 and in UTF-8 */
-#define MAX_CHARACTER 4
-
-typedef enum
-{
-  DECODER_NONE,     /* the encoding is not known */
-  DECODER_UTF8,     /* the names are UTF-8 already */
-  DECODER_WESTERN,
-  DECODER_ICONV,
-  DECODER_WINDOWS
-} Decoder;
+/* A character can become up to 4 bytes in UTF-8, and other bytes become a code such as %83 */
+#define MAX_EXPANSION 4
 
 typedef struct
 {
@@ -65,24 +55,12 @@ static const struct { uint16_t id; uint16_t code_page; } LANGUAGE_IDS[] =
   { 0x2a, 1258 }, { 0x2f, 1251 }
 };
 
-/* Code page 1252 from 0x80 to 0x9f, the rest is the same as Unicode */
-static const uint16_t WESTERN[] =
-{
-  0x20ac, 0, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017d, 0,
-  0, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0, 0x017e, 0x0178
-};
-
-static Decoder decoder         = DECODER_NONE;
 static bool is_raw_name        = false;
+static bool is_unicode_name    = false; /* already UTF-8 */
+static bool is_encoding_open   = false;
 static bool is_encoding_chosen = false; /* by us, so tell the user */
 static bool is_hint_printed    = false;
 static char encoding_name[16];
-#ifdef HAVE_ICONV
-static iconv_t descriptor      = (iconv_t)-1;
-#endif
-#ifdef _WIN32
-static unsigned windows_code_page;
-#endif
 
 static bool starts_with(const char* text, const char* prefix)
 {
@@ -153,70 +131,161 @@ static unsigned select_code_page(Unshield* unshield)
   return result ? result : CP_WESTERN;
 }
 
+#ifdef _WIN32
+
+static UINT code_page;
+
 static bool open_encoding(const char* name)
 {
-#ifdef _WIN32
-  if ((name[0] == 'C' || name[0] == 'c') && (name[1] == 'P' || name[1] == 'p'))
+  /* Other names than CP and a number, for the most common encodings */
+  static const struct { const char* name; UINT code_page; } NAMES[] =
+  {
+    { "SHIFT_JIS", 932 }, { "SHIFT-JIS", 932 }, { "SJIS", 932 }, { "GB2312", 936 }, { "GBK", 936 },
+    { "EUC-KR", 949 }, { "BIG5", 950 }, { "UTF-8", CP_UTF8 }
+  };
+  size_t i;
+
+  code_page = 0;
+  if (_strnicmp(name, "CP", 2) == 0 && isdigit((unsigned char)name[2]))
   {
     char* end;
-    unsigned long code_page = strtoul(name + 2, &end, 10);
-    if (name[2] && !*end && IsValidCodePage((UINT)code_page))
-    {
-      windows_code_page = (unsigned)code_page;
-      decoder = DECODER_WINDOWS;
-      return true;
-    }
+    unsigned long number = strtoul(name + 2, &end, 10);
+    if (!*end)
+      code_page = (UINT)number;
   }
-#endif
-#ifdef HAVE_ICONV
-  descriptor = iconv_open("UTF-8", name);
-  if (descriptor != (iconv_t)-1)
-  {
-    decoder = DECODER_ICONV;
-    return true;
-  }
-#endif
-  return false;
+
+  for (i = 0; i < sizeof(NAMES) / sizeof(NAMES[0]); i++)
+    if (_stricmp(name, NAMES[i].name) == 0)
+      code_page = NAMES[i].code_page;
+
+  is_encoding_open = code_page != 0 && IsValidCodePage(code_page);
+  return is_encoding_open;
 }
 
-bool names_open(Unshield* unshield, const char* encoding, bool is_raw)
+void names_close(void)
 {
-  unsigned code_page;
+  is_encoding_open = false;
+}
 
-  if (unshield_is_unicode(unshield))
+/** Decode one character. Returns how many bytes it has, or 0 if it is not valid. */
+static size_t decode(const char* input, char** output)
+{
+  WCHAR wide[2];
+  int length, count;
+
+  for (length = 1; length <= 4 && input[length - 1]; length++)
   {
-    decoder = DECODER_UTF8;
-    is_raw_name = is_raw;
-    return true;
+    if (length == 1 && IsDBCSLeadByteEx(code_page, (BYTE)input[0]))
+      continue;
+    count = MultiByteToWideChar(code_page, MB_ERR_INVALID_CHARS, input, length, wide, 2);
+    if (count > 0)
+    {
+      *output += WideCharToMultiByte(CP_UTF8, 0, wide, count, *output, MAX_EXPANSION, NULL, NULL);
+      return (size_t)length;
+    }
   }
 
-  if (encoding)
-    return open_encoding(encoding);
+  return 0;
+}
 
-  is_raw_name = is_raw;
-  if (is_raw)
-    return true;
+#elif defined(HAVE_ICONV)
 
-  code_page = select_code_page(unshield);
-  if (code_page)
+static iconv_t descriptor = (iconv_t)-1;
+/* What a backslash becomes, which is a yen sign in SHIFT_JIS */
+static char backslash[MAX_EXPANSION + 1];
+
+/** Decode as much as possible. Returns how many bytes that is, and the next one is not valid. */
+static size_t decode(const char* input, char** output)
+{
+  char* from = (char*)input;
+  size_t from_left = strlen(input);
+  size_t to_left = from_left * MAX_EXPANSION;
+  size_t length = strlen(backslash);
+  char* p = *output;
+
+  iconv(descriptor, NULL, NULL, NULL, NULL);
+  iconv(descriptor, &from, &from_left, output, &to_left);
+
+  if (length > 1)
   {
-    snprintf(encoding_name, sizeof(encoding_name), "CP%u", code_page);
-    if (code_page == CP_WESTERN)
-      decoder = DECODER_WESTERN;
-    else
-      open_encoding(encoding_name); /* if it is not available, the encoding is not known */
+    char* end = *output;
+    char* to = p;
+    while (p < end)
+    {
+      if ((size_t)(end - p) >= length && memcmp(p, backslash, length) == 0)
+        *to++ = '\\', p += length;
+      else
+        *to++ = *p++;
+    }
+    *output = to;
   }
-  is_encoding_chosen = true;
+
+  return (size_t)(from - input);
+}
+
+static bool open_encoding(const char* name)
+{
+  char* end = backslash;
+
+  descriptor = iconv_open("UTF-8", name);
+  if (descriptor == (iconv_t)-1)
+    return false;
+
+  decode("\\", &end);
+  *end = '\0';
+  is_encoding_open = true;
   return true;
 }
 
 void names_close(void)
 {
-#ifdef HAVE_ICONV
   if (descriptor != (iconv_t)-1)
     iconv_close(descriptor);
   descriptor = (iconv_t)-1;
+  is_encoding_open = false;
+}
+
+#else
+
+static bool open_encoding(const char* name)
+{
+  (void)name;
+  return false;
+}
+
+void names_close(void)
+{
+}
+
+static size_t decode(const char* input, char** output)
+{
+  (void)input;
+  (void)output;
+  return 0;
+}
+
 #endif
+
+bool names_open(Unshield* unshield, const char* encoding, bool is_raw)
+{
+  unsigned selected;
+
+  is_unicode_name = unshield_is_unicode(unshield);
+  if (encoding && !is_unicode_name)
+    return open_encoding(encoding);
+
+  is_raw_name = is_raw;
+  if (is_raw || is_unicode_name)
+    return true;
+
+  is_encoding_chosen = true;
+  selected = select_code_page(unshield);
+  if (selected)
+  {
+    snprintf(encoding_name, sizeof(encoding_name), "CP%u", selected);
+    open_encoding(encoding_name); /* if it is not available, the encoding is not known */
+  }
+  return true;
 }
 
 static void print_hint(void)
@@ -225,161 +294,95 @@ static void print_hint(void)
     return;
 
   is_hint_printed = true;
-  if (decoder == DECODER_NONE)
-    fprintf(stderr, "Some names have characters in an unknown encoding. Use -e to read them, for example -e CP932.\n");
+  if (!is_encoding_open)
+    fprintf(stderr, "Some names have characters in an unknown encoding. Use -e to read them, see -h.\n");
   else
-    fprintf(stderr, "Names are read as %s. If they are wrong, use -e with another encoding.\n", encoding_name);
+    fprintf(stderr, "Names are read as %s. If they are wrong, use -e with another encoding, see -h.\n", encoding_name);
 }
 
-static size_t put_utf8(char* output, unsigned character) /* only for the BMP */
+/** Convert to UTF-8. Use free() for the result. */
+static char* decode_name(const char* name)
 {
-  if (character < 0x800)
+  char* result = malloc(strlen(name) * MAX_EXPANSION + 1);
+  char* output = result;
+  const char* p;
+
+  if (!result)
+    return NULL;
+
+  for (p = name; *p && !(*p & 0x80); p++)
+    ;
+  if (!*p || is_raw_name || is_unicode_name)
+    return strcpy(result, name);
+
+  print_hint();
+  while (*name)
   {
-    output[0] = (char)(0xc0 | character >> 6);
-    output[1] = (char)(0x80 | (character & 0x3f));
-    return 2;
+    size_t used = 0;
+
+    if (is_encoding_open)
+      used = decode(name, &output);
+    else if (!(*name & 0x80))
+      *output++ = *name, used = 1;
+
+    name += used;
+    if (used == 0 && *name) /* different names must stay different */
+      output += sprintf(output, "%%%02X", (unsigned char)*name++);
   }
-  output[0] = (char)(0xe0 | character >> 12);
-  output[1] = (char)(0x80 | (character >> 6 & 0x3f));
-  output[2] = (char)(0x80 | (character & 0x3f));
-  return 3;
+  *output = '\0';
+
+  return result;
 }
 
-/** Decode exactly the given bytes. Returns the length of the result, or 0 if they
-    are not one character. */
-static size_t decode_bytes(const char* input, size_t length, char* output)
-{
-  switch (decoder)
-  {
-    case DECODER_WESTERN:
-    {
-      unsigned c = (unsigned char)input[0];
-      if (c < 0xa0)
-        c = WESTERN[c - 0x80];
-      return c && length == 1 ? put_utf8(output, c) : 0;
-    }
-
-#ifdef HAVE_ICONV
-    case DECODER_ICONV:
-    {
-      char buffer[MAX_CHARACTER];
-      char* from = buffer;
-      char* to = output;
-      size_t from_left = length, to_left = MAX_CHARACTER;
-
-      memcpy(buffer, input, length);
-      iconv(descriptor, NULL, NULL, NULL, NULL);
-      /* The result is not 0 if a character was replaced with something similar */
-      if (iconv(descriptor, &from, &from_left, &to, &to_left) != 0 || from_left)
-        return 0;
-      return (size_t)(to - output);
-    }
-#endif
-
-#ifdef _WIN32
-    case DECODER_WINDOWS:
-    {
-      WCHAR wide[2];
-      int count = MultiByteToWideChar(windows_code_page, MB_ERR_INVALID_CHARS, input, (int)length, wide, 2);
-      if (count <= 0)
-        return 0;
-      return (size_t)WideCharToMultiByte(CP_UTF8, 0, wide, count, output, MAX_CHARACTER, NULL, NULL);
-    }
-#endif
-
-    default:
-      return 0;
-  }
-}
-
-/** Decode the character at the start of the input, which is not ASCII. Returns how many
-    bytes it has, or 0 if it cannot be decoded. */
-static size_t decode_character(const char* input, char* output, size_t* output_length)
-{
-  size_t length;
-
-  if (decoder == DECODER_UTF8)
-  {
-    output[0] = input[0];
-    *output_length = 1;
-    return 1;
-  }
-
-  for (length = 1; length <= MAX_CHARACTER && input[length - 1]; length++)
-  {
-    size_t result = decode_bytes(input, length, output);
-    if (result > 0)
-    {
-      /* Characters that are special in a path must not come from other bytes, and
-         U+0080 to U+009F are control characters. */
-      if (!(output[0] & 0x80) ||
-          ((unsigned char)output[0] == 0xc2 && (unsigned char)output[1] < 0xa0))
-        return 0;
-      *output_length = result;
-      return length;
-    }
-  }
-
-  return 0;
-}
-
-/** Returns false if the output is too small */
-static bool convert_name(const char* name, char* output, size_t size, bool is_path, bool make_lowercase)
+/** Copy a UTF-8 name, without control characters. In a path, also replace characters that
+    cannot be in file names on all systems. Returns false if the output is too small. */
+static bool clean_name(const char* name, char* output, size_t size, bool is_path, bool make_lowercase)
 {
   char* start = output; /* of this part of the path */
   const char* end = output + size;
 
-  for (;;)
+  for (;; name++)
   {
     unsigned char c = (unsigned char)*name;
-    char text[MAX_CHARACTER + 1];
-    size_t length = 1;
-    size_t used = 1;
+    bool is_control = c < 0x20 || c == 0x7f;
 
-    if (is_path && (c == '/' || c == '\\' || c == '\0') && !is_raw_name)
+    if (is_path && (c == '/' || c == '\\'))
+      c = '/';
+
+    if (is_path && (c == '/' || c == '\0') && !is_raw_name)
     {
       /* Windows removes spaces and dots at the end of a name. Keep "." and "..",
          they are checked later. */
-      size_t part = (size_t)(output - start);
-      if (part > 0 && (output[-1] == ' ' || output[-1] == '.') &&
-          !(part == 1 && start[0] == '.') && !(part == 2 && start[0] == '.' && start[1] == '.'))
+      size_t length = (size_t)(output - start);
+      if (length > 0 && (output[-1] == ' ' || output[-1] == '.') &&
+          !(length == 1 && start[0] == '.') && !(length == 2 && start[0] == '.' && start[1] == '.'))
         output[-1] = '_';
     }
 
     if (c == '\0')
       break;
 
-    text[0] = (char)c;
-    if (is_path && (c == '/' || c == '\\'))
-      text[0] = '/';
-    else if (is_raw_name)
+    if (c == 0xc2 && (unsigned char)name[1] < 0xa0) /* U+0080 to U+009F */
     {
-      /* keep it */
-    }
-    else if (c >= 0x80)
-    {
-      print_hint();
-      used = decode_character(name, text, &length);
-    }
-    else if (c < 0x20 || c == 0x7f)
-      used = 0;
-    else if (is_path && strchr("<>:\"|?*", c))
-      text[0] = '_';
-    else if (make_lowercase)
-      text[0] = (char)tolower(c);
-
-    if (used == 0) /* a different code for each byte, so that different names stay different */
-    {
-      length = (size_t)snprintf(text, sizeof(text), "%%%02X", c);
-      used = 1;
+      is_control = true;
+      c = (unsigned char)name[1];
+      if (!is_raw_name)
+        name++;
     }
 
-    if ((size_t)(end - output) <= length)
+    if (end - output <= 3)
       return false;
-    memcpy(output, text, length);
-    output += length;
-    name += used;
-    if (is_path && text[0] == '/')
+
+    if (is_raw_name)
+      *output++ = c == '/' ? '/' : *name;
+    else if (is_control)
+      output += sprintf(output, "%%%02X", c);
+    else if (is_path && strchr("<>:\"|?*", c))
+      *output++ = '_';
+    else
+      *output++ = make_lowercase && c < 0x80 ? (char)tolower(c) : (char)c;
+
+    if (is_path && c == '/')
       start = output;
   }
 
@@ -389,18 +392,24 @@ static bool convert_name(const char* name, char* output, size_t size, bool is_pa
 
 char* name_to_utf8(const char* name)
 {
-  size_t size = name ? strlen(name) * MAX_CHARACTER + 1 : 1;
-  char* result = malloc(size);
+  char* decoded = decode_name(name ? name : "");
+  size_t size = decoded ? strlen(decoded) * 3 + 4 : 0;
+  char* result = decoded ? malloc(size) : NULL;
 
-  if (result && (!name || !convert_name(name, result, size, false, false)))
-    result[0] = '\0';
+  if (result)
+    clean_name(decoded, result, size, false, false);
+  free(decoded);
   return result;
 }
 
 bool append_name(char* path, size_t size, const char* name, bool make_lowercase)
 {
   size_t length = strlen(path);
-  return length < size && convert_name(name, path + length, size - length, true, make_lowercase);
+  char* decoded = decode_name(name);
+  bool success = decoded && clean_name(decoded, path + length, size - length, true, make_lowercase);
+
+  free(decoded);
+  return success;
 }
 
 typedef struct Path

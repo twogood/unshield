@@ -33,8 +33,24 @@ Force InstallShield version number (don't autodetect)
 Use this option if you have a very old archive (generated with InstallShield <= 4) and / or the automatic detection fails
 .TP
 \fB\-e\fR ENCODING
-Encoding of the names in the cabinet, for example CP932. By default, this depends
-on the languages of the installer. Names are always shown and saved as UTF-8.
+Encoding of the names in the cabinet. By default, this depends on the languages of
+the installer. Names are always shown and saved as UTF-8. Common encodings:
+.br
+CP1252 \- Western European
+.br
+CP1250 \- Central European
+.br
+CP1251 \- Cyrillic
+.br
+CP932 \- Japanese
+.br
+CP949 \- Korean
+.br
+CP936 \- Chinese (Simplified)
+.br
+CP950 \- Chinese (Traditional)
+.br
+On systems other than Windows, "iconv \-l" lists all encodings.
 .TP
 \fB\-j\fR
 Junk paths (do not make directories)
