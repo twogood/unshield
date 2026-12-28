@@ -65,7 +65,19 @@ sudo port install unshield
 
 ### Windows
 
-With [Scoop](https://scoop.sh/):
+Download `unshield-<version>-windows-x64.zip` from the
+[latest release](https://github.com/twogood/unshield/releases/latest) and
+unpack it. `unshield.exe` needs no installation. For 32-bit Windows, use the
+`x86` file.
+
+To check that a file was built by this repository's GitHub Actions, use the
+[GitHub CLI](https://cli.github.com/):
+
+``` powershell
+gh attestation verify unshield-<version>-windows-x64.zip --repo twogood/unshield
+```
+
+Or with [Scoop](https://scoop.sh/):
 
 ``` powershell
 scoop install unshield
