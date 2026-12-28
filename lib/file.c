@@ -31,6 +31,8 @@
 #define ror8(x,n)   (((x) >> ((int)(n))) | ((x) << (8 - (int)(n))))
 #define rol8(x,n)   (((x) << ((int)(n))) | ((x) >> (8 - (int)(n))))
 
+#define BUFFER_SIZE (64*1024)
+
 static const uint8_t END_OF_CHUNK[4] = { 0x00, 0x00, 0xff, 0xff };
 
 /** Entries that are not used can contain anything */
@@ -328,6 +330,7 @@ typedef struct
   unsigned          volume_bytes_left;
   unsigned          obfuscation_offset;
   bool              is_compressed; /* the flag of the file can be wrong */
+  bool              is_external;    /* the file is next to the cabinet, not in a volume */
 } UnshieldReader;
 
 static bool unshield_reader_open_volume(UnshieldReader* reader, int volume)/*{{{*/
@@ -337,6 +340,13 @@ static bool unshield_reader_open_volume(UnshieldReader* reader, int volume)/*{{{
   uint64_t volume_bytes_left_compressed;
   uint64_t volume_bytes_left_expanded;
   CommonHeader common_header;
+
+  if (reader->is_external)
+  {
+    unshield_error("File %u (%s) next to the cabinet ends too early",
+        reader->index, get_name_for_message(reader->unshield, reader->index));
+    return false;
+  }
 
 next_volume:
 #if VERBOSE >= 2
@@ -683,17 +693,62 @@ static FILE* unshield_open_external(Unshield* unshield, int index, const char* d
 }/*}}}*/
 
 /*
- * Can the compressed data of a file next to the cabinet, which starts at the
- * beginning of the file, end as it should?
+ * Is a file next to the cabinet really compressed, if its sizes do not tell?
+ * Then the data ends with END_OF_CHUNK and has the right size when it is
+ * decompressed. Other files can have the same end.
  */
-static bool has_end_of_chunk(Unshield* unshield, FILE* file, uint64_t compressed_size)/*{{{*/
+static bool can_be_inflated(Unshield* unshield, FILE* file, const FileDescriptor* fd)/*{{{*/
 {
     uint8_t tail[sizeof(END_OF_CHUNK)];
-    bool result = compressed_size >= sizeof(tail) && compressed_size <= LONG_MAX &&
-        unshield_fseek(unshield, file, (long)(compressed_size - sizeof(tail)), SEEK_SET) == 0 &&
-        sizeof(tail) == unshield_fread(unshield, tail, 1, sizeof(tail), file) &&
-        memcmp(tail, END_OF_CHUNK, sizeof(tail)) == 0;
+    uint64_t bytes_left = fd->compressed_size;
+    uint64_t total = 0;
+    Bytef* buffer = NULL;
+    z_stream stream;
+    bool is_end_reached = false;
+    bool result = false;
 
+    if (bytes_left < sizeof(tail) || bytes_left > LONG_MAX ||
+        unshield_fseek(unshield, file, (long)(bytes_left - sizeof(tail)), SEEK_SET) != 0 ||
+        sizeof(tail) != unshield_fread(unshield, tail, 1, sizeof(tail), file) ||
+        memcmp(tail, END_OF_CHUNK, sizeof(tail)) != 0 ||
+        unshield_fseek(unshield, file, 0, SEEK_SET) != 0)
+        goto exit;
+
+    memset(&stream, 0, sizeof(stream));
+    buffer = malloc(2 * BUFFER_SIZE);
+    if (!buffer || inflateInit2(&stream, -MAX_WBITS) != Z_OK)
+        goto exit;
+
+    while (!is_end_reached && total <= fd->expanded_size)
+    {
+        int status;
+
+        if (stream.avail_in == 0 && bytes_left > 0)
+        {
+            size_t size = MIN(bytes_left, BUFFER_SIZE);
+            if (size != unshield_fread(unshield, buffer, 1, size, file))
+                break;
+            bytes_left -= size;
+            stream.next_in = buffer;
+            stream.avail_in = (uInt)size;
+        }
+
+        stream.next_out = buffer + BUFFER_SIZE;
+        stream.avail_out = BUFFER_SIZE;
+        status = inflate(&stream, Z_SYNC_FLUSH);
+        if (status != Z_OK && status != Z_STREAM_END && status != Z_BUF_ERROR)
+            break;
+
+        total += BUFFER_SIZE - stream.avail_out;
+        is_end_reached = status == Z_STREAM_END ||
+            (stream.avail_in == 0 && bytes_left == 0 && stream.avail_out > 0);
+    }
+
+    inflateEnd(&stream);
+    result = is_end_reached && total == fd->expanded_size;
+
+exit:
+    free(buffer);
     unshield_fseek(unshield, file, 0, SEEK_SET);
     return result;
 }/*}}}*/
@@ -741,21 +796,26 @@ static UnshieldReader* unshield_reader_create_external(/*{{{*/
 
     /* Files are often stored as they are, also when they are marked as compressed.
        Then both sizes are the same. A small file can also have the same size
-       when it really is compressed, but then it has an end of chunk marker,
-       or only a part of the marker is missing. */
+       when it really is compressed, but then it can be decompressed, or only
+       a part of the end of chunk marker is missing. */
+    reader->is_external = true;
     reader->is_compressed = (file_descriptor->flags & UNSHIELD_FILE_COMPRESSED) &&
         (file_descriptor->compressed_size != file_descriptor->expanded_size ||
          (missing > 0 && missing <= (long long)sizeof(END_OF_CHUNK)) ||
-         has_end_of_chunk(unshield, reader->volume_file, file_descriptor->compressed_size));
+         can_be_inflated(unshield, reader->volume_file, file_descriptor));
+
+    /* There can be more data after a compressed file. If it is larger than the
+       expanded file, it can also be cut off at the size of the expanded file. */
+    if (file_size != (long long)file_descriptor->expanded_size &&
+        (!reader->is_compressed || missing > (long long)sizeof(END_OF_CHUNK)))
+    {
+        unshield_error("File %i (%s) next to the cabinet has %lld bytes, but should have %lld",
+            index, get_name_for_message(unshield, index), file_size,
+            (long long)(reader->is_compressed ? file_descriptor->compressed_size : file_descriptor->expanded_size));
+        goto exit;
+    }
 
     if (!reader->is_compressed) {
-        if (file_size != (long long)file_descriptor->expanded_size)
-        {
-            unshield_error("File %i (%s) next to the cabinet has %lld bytes, but should have %lld",
-                index, get_name_for_message(unshield, index), file_size,
-                (long long)file_descriptor->expanded_size);
-            goto exit;
-        }
         reader->volume_bytes_left = file_descriptor->expanded_size;
     }
     else {
@@ -841,7 +901,6 @@ static void unshield_reader_destroy(UnshieldReader* reader)/*{{{*/
   }
 }/*}}}*/
 
-#define BUFFER_SIZE (64*1024)
 
 /** A file starts where the volume ends, or after that. An empty file may do so. */
 static bool is_after_volume(UnshieldReader* reader)

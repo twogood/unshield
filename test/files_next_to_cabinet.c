@@ -32,9 +32,12 @@ static const char* const OUTSIDE = "file.txt";
 static uint8_t content[LENGTH + 1];
 
 static uint8_t volume_info;  /* 0x20: the files are next to the cabinet */
+static uint32_t compressed_size = LENGTH;
 static uint32_t data_offset; /* SIZE is where the cabinet ends */
 static bool is_missing_reported;
 static bool is_cut_off_reported;
+static bool is_wrong_size_reported;
+static bool is_early_end_reported;
 
 static void log_handler(void* userdata, int level, const char* file, int line, const char* format, va_list ap)
 {
@@ -50,6 +53,10 @@ static void log_handler(void* userdata, int level, const char* file, int line, c
     is_missing_reported = true;
   if (strstr(message, "The cabinet ends before file 0 (file.txt), so it is probably cut off"))
     is_cut_off_reported = true;
+  if (strstr(message, "File 0 (file.txt) next to the cabinet has"))
+    is_wrong_size_reported = true;
+  if (strstr(message, "File 0 (file.txt) next to the cabinet ends too early"))
+    is_early_end_reported = true;
 }
 
 static void put32(uint8_t* p, uint32_t value)
@@ -134,7 +141,7 @@ static bool save(const char* folder, const char* directory, uint8_t flags)
   put32(entry, NAME);
   entry[8] = flags;
   put32(entry + 0x0a, LENGTH);
-  put32(entry + 0x0e, LENGTH);
+  put32(entry + 0x0e, compressed_size);
   put32(entry + 0x26, data_offset);
   write_file("cabinet/data1.cab", header, SIZE);
 
@@ -143,7 +150,7 @@ static bool save(const char* folder, const char* directory, uint8_t flags)
   if (volume_info || data_offset == SIZE)
     CHECK(unshield_is_old_compression(unshield));
   remove("output");
-  is_missing_reported = is_cut_off_reported = false;
+  is_missing_reported = is_cut_off_reported = is_wrong_size_reported = is_early_end_reported = false;
   success = unshield_file_save_old(unshield, 0, "output");
   CHECK(unshield_file_save(unshield, 0, NULL) == success);
   unshield_close(unshield);
@@ -220,6 +227,24 @@ int main(void)
     write_file(NO_FOLDER, compressed, LENGTH);
     CHECK(save(NULL, "dir", 4));
     write_file(NO_FOLDER, compressed, sizeof(compressed));
+    CHECK(save(NULL, "dir", 4));
+
+    /* The compressed file is too short. The start of the cabinet must not be used for the rest. */
+    write_file(NO_FOLDER, compressed, LENGTH - 1);
+    CHECK(save(NULL, "dir", 4)); /* only a part of the end marker is missing */
+    write_file(NO_FOLDER, compressed, LENGTH - 100);
+    CHECK(!save(NULL, "dir", 4));
+    CHECK(is_wrong_size_reported);
+    compressed_size = LENGTH - 100;
+    CHECK(!save(NULL, "dir", 4));
+    CHECK(is_early_end_reported);
+    compressed_size = LENGTH;
+
+    /* Not compressed, but it ends like compressed data */
+    for (unsigned i = 0; i < LENGTH; ++i)
+      content[i] = (uint8_t)(i * 7 + 1);
+    memcpy(content + LENGTH - 4, "\x00\x00\xff\xff", 4);
+    write_file(NO_FOLDER, content, LENGTH);
     CHECK(save(NULL, "dir", 4));
     CHECK(remove(NO_FOLDER) == 0);
   }
