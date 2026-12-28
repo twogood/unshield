@@ -971,12 +971,34 @@ static Unshield* open_and_print_error(void)
   return unshield;
 }
 
+#ifdef _WIN32
+static UINT console_code_page;
+
+static void restore_console(void)
+{
+  SetConsoleOutputCP(console_code_page);
+}
+
+/** Names are UTF-8, see unshield.manifest. The console is shared with other programs. */
+static void set_up_console(void)
+{
+  console_code_page = GetConsoleOutputCP();
+  if (console_code_page && GetACP() == CP_UTF8 && SetConsoleOutputCP(CP_UTF8))
+    atexit(restore_console);
+}
+#endif
+
 int main(int argc, char* const argv[])
 {
   bool success = false;
   Unshield* unshield = NULL;
 
   setlocale(LC_ALL, "");
+#ifdef _WIN32
+  if (GetACP() == CP_UTF8)
+    setlocale(LC_ALL, ".UTF-8"); /* not supported by old runtime libraries */
+  set_up_console();
+#endif
 
   if (!handle_parameters(argc, argv))
     goto exit;

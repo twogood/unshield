@@ -4,6 +4,16 @@ if(WIN32 AND HAVE_ICONV)
     target_link_libraries(unshield iconv)
 endif()
 
+# Use UTF-8 for file names and arguments
+if(MSVC)
+    target_sources(unshield PRIVATE unshield.manifest)
+    target_link_options(unshield PRIVATE /MANIFESTUAC:NO) # it is in our manifest
+elseif(MINGW)
+    enable_language(RC)
+    target_sources(unshield PRIVATE unshield.rc)
+    set_source_files_properties(unshield.rc PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/unshield.manifest)
+endif()
+
 add_executable(unshield-deobfuscate unshield-deobfuscate.c)
 target_link_libraries(unshield-deobfuscate libunshield)
 
