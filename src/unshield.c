@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <getopt.h>
 #include "libunshield.h"
@@ -35,6 +36,9 @@
   #define realpath(N,R) _fullpath((R),(N),_MAX_PATH)
   #include <direct.h>
   #include <io.h>
+  #include <sys/utime.h>
+  #define utimbuf _utimbuf
+  #define utime _utime
   #define WIN32_LEAN_AND_MEAN
   #include <windows.h>
   #ifndef PATH_MAX
@@ -42,6 +46,7 @@
   #endif
 #else
   #include <limits.h>
+  #include <utime.h>
 #endif
 
 #ifndef NAME_MAX
@@ -73,6 +78,7 @@ static const char* component_name     = NULL;
 static bool junk_paths                = false;
 static bool make_lowercase            = false;
 static bool raw_filename              = false;
+static bool use_dates                 = false;
 static ACTION action                  = ACTION_EXTRACT;
 static int log_level                  = UNSHIELD_LOG_LEVEL_LOWEST;
 static int exit_status                = 0;
@@ -197,7 +203,7 @@ static void show_usage(const char* name)
   fprintf(stderr,
       "Syntax:\n"
       "\n"
-      "\t%s [-c COMPONENT] [-d DIRECTORY] [-D LEVEL] [-g GROUP] [-h] [-i VERSION] [-e ENCODING] [-j] [-L] [-O] [-r] [-R] [-V] c|g|l|t|x CABFILE [FILENAME...]\n"
+      "\t%s [-c COMPONENT] [-d DIRECTORY] [-D LEVEL] [-g GROUP] [-h] [-i VERSION] [-e ENCODING] [-j] [-L] [-O] [-r] [-R] [-t] [-V] c|g|l|t|x CABFILE [FILENAME...]\n"
       "\n"
       "Options:\n"
       "\t-c COMPONENT  Only list/extract this component\n"
@@ -216,6 +222,7 @@ static void show_usage(const char* name)
       "\t-O            Use old compression (normally detected automatically)\n"
       "\t-r            Save raw data (do not decompress)\n"
       "\t-R            Don't do any conversion to file and directory names when extracting\n"
+      "\t-t            Set the date and time of extracted files, and show them when listing files\n"
       "\t-V --version  Print copyright and version information\n"
       "\n"
       "Commands:\n"
@@ -249,7 +256,7 @@ static bool handle_parameters(
        { NULL, 0, NULL, 0 }
     };
 
-    while ((c = getopt_long(argc, argv, "c:d:D:g:hi:e:jLOrRV", long_options, NULL)) != -1)
+    while ((c = getopt_long(argc, argv, "c:d:D:g:hi:e:jLOrRtV", long_options, NULL)) != -1)
     {
     switch (c)
     {
@@ -301,6 +308,10 @@ static bool handle_parameters(
         
       case 'r':
         format = FORMAT_RAW;
+        break;
+
+      case 't':
+        use_dates = true;
         break;
 
       case 'V':
@@ -520,6 +531,24 @@ static bool replace_file(const char* source, const char* target)
   return false;
 }
 
+/** Failures are only warnings, because the file itself is extracted */
+static void set_file_date(Unshield* unshield, int index, const char* filename)
+{
+  struct tm date;
+  struct utimbuf times;
+
+  if (!unshield_file_date(unshield, index, &date))
+  {
+    fprintf(stderr, "File '%s' has no date.\n", unshield_file_name(unshield, index));
+    return;
+  }
+
+  times.actime = time(NULL);
+  times.modtime = mktime(&date);
+  if (times.modtime == (time_t)-1 || utime(filename, &times) != 0)
+    fprintf(stderr, "Failed to set the date of file '%s'.\n", unshield_file_name(unshield, index));
+}
+
 static bool extract_file(Unshield* unshield, const char* prefix, int index)
 {
   bool success = false;
@@ -723,6 +752,9 @@ static bool extract_file(Unshield* unshield, const char* prefix, int index)
       break;
   }
 
+  if (success && use_dates)
+    set_file_date(unshield, index, temporary);
+
 #ifndef _WIN32
   if (success && temporary_mode >= 0)
     chmod(temporary, (mode_t)temporary_mode);
@@ -903,6 +935,7 @@ static int list_files_helper(Unshield* unshield, const char* prefix, int first, 
       const char* file_name = unshield_file_name(unshield, i);
       size_t length;
       bool has_separator;
+      char date[32] = "";
 
       valid_count++;
 
@@ -912,8 +945,16 @@ static int list_files_helper(Unshield* unshield, const char* prefix, int first, 
       length = strlen(directory);
       has_separator = length ? '\\' == directory[length - 1] : has_prefix;
 
-      printf(" %8" SIZE_FORMAT "  %s%s%s%s%s\n",
-          unshield_file_size(unshield, i),
+      if (use_dates)
+      {
+        struct tm tm;
+        if (!unshield_file_date(unshield, i, &tm) ||
+            !strftime(date, sizeof(date), "%Y-%m-%d %H:%M:%S  ", &tm))
+          strcpy(date, "-------------------  ");
+      }
+
+      printf(" %8" SIZE_FORMAT "  %s%s%s%s%s%s\n",
+          unshield_file_size(unshield, i), date,
           has_prefix ? prefix : "", has_prefix ? "\\" : "",
           directory, has_separator ? "" : "\\",
           file_name ? file_name : "");
@@ -953,7 +994,8 @@ static bool do_action(Unshield* unshield, ActionHelper helper)
     }
   }
 
-  printf(" --------  -------\n          %i files\n", count);
+  printf(" --------  %s-------\n          %i files\n",
+      use_dates && action == ACTION_LIST_FILES ? "-------------------  " : "", count);
 
   return true;
 }
