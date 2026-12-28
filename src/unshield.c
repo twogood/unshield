@@ -958,6 +958,34 @@ static bool do_action(Unshield* unshield, ActionHelper helper)
   return true;
 }
 
+/** Print only the first error, which is the most specific one */
+static void print_first_error(void* userdata, int level, const char* file, int line, const char* format, va_list ap)
+{
+  bool* is_printed = userdata;
+  (void)file;
+  (void)line;
+
+  if (level != UNSHIELD_LOG_LEVEL_ERROR || *is_printed)
+    return;
+
+  vfprintf(stderr, format, ap);
+  fputc('\n', stderr);
+  *is_printed = true;
+}
+
+/** Errors are not logged by default, so open the cabinet again to tell why it failed */
+static Unshield* open_and_print_error(void)
+{
+  bool is_printed = false;
+  Unshield* unshield;
+
+  unshield_set_log_handler(print_first_error, &is_printed);
+  unshield = unshield_open_force_version(cab_file_name, is_version);
+  unshield_set_log_handler(NULL, NULL);
+
+  return unshield;
+}
+
 int main(int argc, char* const argv[])
 {
   bool success = false;
@@ -969,11 +997,11 @@ int main(int argc, char* const argv[])
     goto exit;
 
   unshield = unshield_open_force_version(cab_file_name, is_version);
+  if (!unshield && log_level < UNSHIELD_LOG_LEVEL_ERROR)
+    unshield = open_and_print_error();
   if (!unshield)
   {
     fprintf(stderr, "Failed to open %s as an InstallShield Cabinet File\n", cab_file_name);
-    if (log_level < UNSHIELD_LOG_LEVEL_ERROR)
-      fprintf(stderr, "Use -D 1 to see why\n");
     goto exit;
   }
 

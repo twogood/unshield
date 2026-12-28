@@ -468,6 +468,7 @@ static bool unshield_read_headers(Unshield* unshield, int version)/*{{{*/
   for (i = 1; iterate; i++)
   {
     FILE* file = unshield_fopen_for_reading(unshield, i, HEADER_SUFFIX);
+    bool has_header_file = file != NULL;
     
     if (file)
     {
@@ -547,6 +548,13 @@ static bool unshield_read_headers(Unshield* unshield, int version)/*{{{*/
       unshield_trace("Version 0x%08x handled as major version %i", 
           header->common.version,
           header->major_version);
+
+      if (i == 1 && !has_header_file && !unshield->setup &&
+          header->common.cab_descriptor_size == 0)
+      {
+        unshield_report_missing_header(unshield, i);
+        goto error;
+      }
 
       if (!unshield_get_cab_descriptor(header))
       {
