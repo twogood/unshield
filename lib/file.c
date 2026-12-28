@@ -78,8 +78,9 @@ static FileDescriptor* unshield_read_file_descriptor(Unshield* unshield, int ind
       fd->compressed_size   = READ_UINT32(p); p += 4;
 
       p += 4;
-      fd->dos_date          = (uint16_t)READ_UINT32(p); p += 4;
-      fd->dos_time          = (uint16_t)READ_UINT32(p); p += 4;
+      /* 16-bit values in 32-bit fields */
+      fd->dos_date          = READ_UINT16(p); p += 4;
+      fd->dos_time          = READ_UINT16(p); p += 4;
       p += 8;
 
       fd->data_offset       = READ_UINT32(p); p += 4;
