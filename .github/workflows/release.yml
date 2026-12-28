@@ -100,11 +100,19 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # For the attestation
+      id-token: write
+      attestations: write
 
     steps:
     - uses: actions/download-artifact@v8
       with:
         merge-multiple: true
+
+    - name: Attest where the files were built
+      uses: actions/attest@v4
+      with:
+        subject-path: unshield-*.zip
 
     - name: Attach to the release
       env:
