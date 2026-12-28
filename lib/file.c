@@ -76,7 +76,13 @@ static FileDescriptor* unshield_read_file_descriptor(Unshield* unshield, int ind
 
       fd->expanded_size     = READ_UINT32(p); p += 4;
       fd->compressed_size   = READ_UINT32(p); p += 4;
-      p += 0x14;
+
+      p += 4;
+      /* 16-bit values in 32-bit fields */
+      fd->dos_date          = READ_UINT16(p); p += 4;
+      fd->dos_time          = READ_UINT16(p); p += 4;
+      p += 8;
+
       fd->data_offset       = READ_UINT32(p); p += 4;
       
 #if VERBOSE >= 2
@@ -85,6 +91,8 @@ static FileDescriptor* unshield_read_file_descriptor(Unshield* unshield, int ind
       unshield_trace("Flags:            %04x", fd->flags);
       unshield_trace("Expanded size:    %08x", fd->expanded_size);
       unshield_trace("Compressed size:  %08x", fd->compressed_size);
+      unshield_trace("DOS date:         %04x", fd->dos_date);
+      unshield_trace("DOS time:         %04x", fd->dos_time);
       unshield_trace("Data offset:      %08x", fd->data_offset);
 #endif
 
@@ -126,8 +134,12 @@ static FileDescriptor* unshield_read_file_descriptor(Unshield* unshield, int ind
       fd->directory_index   = READ_UINT16(p); p += 2;
 
       UNSHIELD_ASSERT((p - saved_p) == 0x40);
-      
-      p += 0xc;
+
+      p += 4;
+      fd->dos_date = READ_UINT16(p); p += 2;
+      fd->dos_time = READ_UINT16(p); p += 2;
+
+      p += 4;
       fd->link_previous     = READ_UINT32(p); p += 4;
       fd->link_next         = READ_UINT32(p); p += 4;
       fd->link_flags        = *p; p ++;
@@ -1167,6 +1179,13 @@ size_t unshield_file_size(Unshield* unshield, int index)/*{{{*/
   }
   else
     return 0;
+}/*}}}*/
+
+bool unshield_file_date (Unshield* unshield, int index, struct tm* date)/*{{{*/
+{
+  FileDescriptor* fd = unshield_get_file_descriptor(unshield, index);
+
+  return fd && unshield_dos_to_tm(fd->dos_date, fd->dos_time, date);
 }/*}}}*/
 
 uint64_t unshield_file_size_compressed(Unshield* unshield, int index)/*{{{*/

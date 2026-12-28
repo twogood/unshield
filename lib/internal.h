@@ -107,6 +107,8 @@ uint8_t* unshield_header_get_buffer_checked(Header* header, uint64_t offset, siz
 char *unshield_get_last_path_separator(char *path);
 void unshield_report_missing_header(Unshield* unshield, int index);
 
+bool unshield_dos_to_tm(uint16_t dos_date, uint16_t dos_time, struct tm* tm);
+
 static inline void* unshield_fopen(Unshield* unshield, const char *filename, const char *modes)
 {
     return unshield->io_callbacks->fopen(filename, modes, unshield->io_userdata);
