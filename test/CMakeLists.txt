@@ -53,6 +53,7 @@ set_tests_properties(timestamps PROPERTIES ENVIRONMENT "TZ=UTC0"
 add_subdirectory(existing_output)
 add_subdirectory(open_errors)
 add_subdirectory(security)
+add_subdirectory(test_command)
 add_subdirectory(unicode_paths)
 add_subdirectory(v0/avigomanager)
 add_subdirectory(v0/baldurs_gate_patch_v1_1_4315_international)

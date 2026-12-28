@@ -684,3 +684,8 @@ bool unshield_is_unicode(Unshield* unshield)
   else
     return false;
 }
+
+bool unshield_has_checksums(Unshield* unshield)
+{
+  return unshield && unshield->header_list->major_version >= 6;
+}

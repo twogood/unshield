@@ -151,6 +151,10 @@ UNSHIELD_API void unshield_deobfuscate(unsigned char* buffer, size_t size, unsig
 /** Is the archive Unicode-capable? */
 UNSHIELD_API bool unshield_is_unicode(Unshield* unshield);
 
+/** Does the archive have a checksum of each file? They are verified by unshield_file_save(),
+    but not by unshield_file_save_old() and unshield_file_save_raw(). */
+UNSHIELD_API bool unshield_has_checksums(Unshield* unshield);
+
 #ifdef __cplusplus
 }
 #endif
