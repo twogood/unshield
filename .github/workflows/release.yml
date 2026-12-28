@@ -1,7 +1,8 @@
 name: Release binaries
 
 # Builds standalone Windows programs and attaches them to a release when it is
-# published. Run it by hand to add or replace the files of an existing release.
+# published. Run it by hand to add or replace the files of an existing release,
+# 1.7.0 or later: static builds do not work in older versions.
 # Pull requests that change this file only build the files.
 
 on:
@@ -10,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag of an existing release, for example 1.7.0
+        description: Tag of an existing release, 1.7.0 or later
         required: true
         type: string
   pull_request:
@@ -76,7 +77,7 @@ jobs:
         $version = (& .\package\unshield.exe -V | Out-String).Trim()
         if ($LASTEXITCODE -ne 0) { throw "unshield.exe failed with exit code $LASTEXITCODE" }
         Write-Host $version
-        if ($env:TAG -and -not $version.Contains($env:TAG)) {
+        if ($env:TAG -and -not $version.StartsWith("Unshield version $env:TAG. ")) {
           throw "Version '$version' does not match tag '$env:TAG'"
         }
 
