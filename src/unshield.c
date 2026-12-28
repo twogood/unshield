@@ -460,11 +460,13 @@ static bool is_inside_directory(const char* path, const char* directory)
 #endif
 
 /** Creates an empty file with a new name in a directory. The name is short,
-    because the names of the extracted files can be as long as possible. */
-static bool create_temporary_file(const char* dirname, char* filename, size_t size)
+    because the names of the extracted files can be as long as possible.
+    mode is what it should have when it is complete, or -1 for no change. */
+static bool create_temporary_file(const char* dirname, char* filename, size_t size, int* mode)
 {
   unsigned i;
 
+  *mode = -1;
   for (i = 0; i < 1000; i++)
   {
     int fd;
@@ -483,7 +485,14 @@ static bool create_temporary_file(const char* dirname, char* filename, size_t si
 #else
     fd = open(filename, O_CREAT | O_EXCL | O_WRONLY, 0666);
     if (fd >= 0)
+    {
+      /* The umask can make it read-only, but it is opened again to write to it. */
+      struct stat info;
+      if (fstat(fd, &info) == 0 && !(info.st_mode & S_IWUSR) &&
+          fchmod(fd, (info.st_mode & 0777) | S_IWUSR) == 0)
+        *mode = info.st_mode & 0777;
       close(fd);
+    }
 #endif
     if (fd >= 0)
       return true;
@@ -516,6 +525,7 @@ static bool extract_file(Unshield* unshield, const char* prefix, int index)
   bool success = false;
   bool is_temporary_created = false;
   char* temporary;
+  int temporary_mode = -1;
   char* dirname;
   char* filename;
   char* p;
@@ -695,7 +705,7 @@ static bool extract_file(Unshield* unshield, const char* prefix, int index)
   printf("  extracting: %s\n", filename);
 
   /* Do not touch an existing file until the new one is complete. */
-  is_temporary_created = create_temporary_file(dirname, temporary, path_max);
+  is_temporary_created = create_temporary_file(dirname, temporary, path_max, &temporary_mode);
   if (!is_temporary_created)
     goto exit;
 
@@ -712,6 +722,11 @@ static bool extract_file(Unshield* unshield, const char* prefix, int index)
       success = unshield_file_save_raw(unshield, index, temporary);
       break;
   }
+
+#ifndef _WIN32
+  if (success && temporary_mode >= 0)
+    chmod(temporary, (mode_t)temporary_mode);
+#endif
 
   if (success)
     success = replace_file(temporary, filename);
