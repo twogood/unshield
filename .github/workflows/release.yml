@@ -49,6 +49,7 @@ jobs:
           ${{ matrix.msys-env }}-gcc
           ${{ matrix.msys-env }}-cmake
           ${{ matrix.msys-env }}-ninja
+          ${{ matrix.msys-env }}-libiconv
           ${{ matrix.msys-env }}-openssl
           ${{ matrix.msys-env }}-zlib
 
