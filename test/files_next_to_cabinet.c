@@ -6,6 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <zlib.h>
+#ifndef _WIN32
+#include <dirent.h>
+#endif
 
 /* Keep checks active in Release builds too. */
 #define CHECK(condition) do { if (!(condition)) { \
@@ -100,6 +103,54 @@ static void compress_to_same_size(uint8_t* compressed)
   CHECK(!"no content found that has the same size when it is compressed");
 }
 
+#ifndef _WIN32
+/* Callbacks with files that are not a FILE*, as a user of the library can have */
+typedef struct { uint32_t magic; FILE* file; } MyFile;
+enum { MAGIC = 0x4d79466c };
+static int open_files;
+
+static FILE* get_file(void* file)
+{
+  CHECK(((MyFile*)file)->magic == MAGIC);
+  return ((MyFile*)file)->file;
+}
+
+static void* my_fopen(const char* filename, const char* modes, void* userdata)
+{
+  FILE* file = fopen(filename, modes);
+  MyFile* result;
+  (void)userdata;
+  if (!file)
+    return NULL;
+  result = malloc(sizeof(MyFile));
+  CHECK(result != NULL);
+  result->magic = MAGIC;
+  result->file = file;
+  ++open_files;
+  return result;
+}
+
+static int my_fclose(void* file, void* userdata)
+{
+  int result = fclose(get_file(file));
+  (void)userdata;
+  free(file);
+  --open_files;
+  return result;
+}
+
+static int my_fseek(void* file, long offset, int whence, void* userdata) { (void)userdata; return fseek(get_file(file), offset, whence); }
+static long my_ftell(void* file, void* userdata) { (void)userdata; return ftell(get_file(file)); }
+static size_t my_fread(void* p, size_t size, size_t n, void* file, void* userdata) { (void)userdata; return fread(p, size, n, get_file(file)); }
+static size_t my_fwrite(const void* p, size_t size, size_t n, void* file, void* userdata) { (void)userdata; return fwrite(p, size, n, get_file(file)); }
+static void* my_opendir(const char* name, void* userdata) { (void)userdata; return opendir(name); }
+static int my_closedir(void* dir, void* userdata) { (void)userdata; return closedir(dir); }
+static struct dirent* my_readdir(void* dir, void* userdata) { (void)userdata; return readdir(dir); }
+
+static const UnshieldIoCallbacks callbacks = { my_fopen, my_fseek, my_ftell, my_fread, my_fwrite,
+  my_fclose, my_opendir, my_closedir, my_readdir };
+#endif
+
 static void write_file(const char* name, const void* data, size_t size)
 {
   FILE* file = fopen(name, "wb");
@@ -154,6 +205,14 @@ static bool save(const char* folder, const char* directory, uint8_t flags)
   success = unshield_file_save_old(unshield, 0, "output");
   CHECK(unshield_file_save(unshield, 0, NULL) == success);
   unshield_close(unshield);
+
+#ifndef _WIN32
+  unshield = unshield_open2("cabinet/data1.cab", &callbacks, NULL);
+  CHECK(unshield != NULL);
+  CHECK(unshield_file_save_old(unshield, 0, "output") == success);
+  unshield_close(unshield);
+  CHECK(open_files == 0);
+#endif
 
   if (success)
   {

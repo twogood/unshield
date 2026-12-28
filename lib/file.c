@@ -331,6 +331,7 @@ typedef struct
   unsigned          obfuscation_offset;
   bool              is_compressed; /* the flag of the file can be wrong */
   bool              is_external;    /* the file is next to the cabinet, not in a volume */
+  unsigned          missing_marker_bytes; /* the file ends without this part of END_OF_CHUNK */
 } UnshieldReader;
 
 static bool unshield_reader_open_volume(UnshieldReader* reader, int volume)/*{{{*/
@@ -644,17 +645,6 @@ exit:
   return success;
 }/*}}}*/
 
-int copy_file(Unshield* unshield, FILE* infile, FILE* outfile) {
-    char buffer[16*1024]; /* keep it small, the default stack is only 1 MB with MSVC */
-    size_t bytes;
-
-    while (0 < (bytes = unshield_fread(unshield, buffer, 1, sizeof(buffer), infile)))
-        unshield_fwrite(unshield, buffer, 1, bytes, outfile);
-
-    return 0;
-}
-
-
 static void unshield_reader_destroy(UnshieldReader* reader);
 
 /* Does the cabinet say that its files are next to it? */
@@ -792,6 +782,8 @@ static UnshieldReader* unshield_reader_create_external(/*{{{*/
     }
 
     file_size = unshield_fsize(unshield, reader->volume_file);
+    if (file_size < -1)
+        file_size += 1LL << 32; /* a file of 2 GB or more, where long has 32 bits */
     missing = (long long)file_descriptor->compressed_size - file_size;
 
     /* Files are often stored as they are, also when they are marked as compressed.
@@ -818,35 +810,15 @@ static UnshieldReader* unshield_reader_create_external(/*{{{*/
     if (!reader->is_compressed) {
         reader->volume_bytes_left = file_descriptor->expanded_size;
     }
+    else if (missing > 0) {
+        /* Normally the compressed data ends with an end of chunk marker, but it
+           can miss a part of it. This seems to happen for small files, where
+           both sizes are almost the same. */
+        reader->volume_bytes_left = (unsigned)file_size;
+        reader->missing_marker_bytes = (unsigned)MIN((long long)sizeof(END_OF_CHUNK), missing);
+    }
     else {
-        FILE *temporary_file = NULL;
-
-        /*
-         * Normally the compressed data is nicely terminated with end of chunk marker 00 00 ff ff but not always
-         * This seem to happen for small files where the compressed size and expanded size are almost the same.
-         * Workaround: Create a temporary file with the correct end of chunk.
-         */
-
-        if (missing > 0) {
-            size_t diff = (size_t)MIN((long long)sizeof(END_OF_CHUNK), missing);
-            temporary_file = tmpfile();
-            if (!temporary_file)
-            {
-                unshield_error("Failed to create temporary file");
-                goto exit;
-            }
-            copy_file(reader->unshield, reader->volume_file, temporary_file);
-            fwrite(END_OF_CHUNK + sizeof(END_OF_CHUNK) - diff, 1, diff, temporary_file);
-            fseek(temporary_file, 0, SEEK_SET);
-
-            FCLOSE(unshield, reader->volume_file);
-            reader->volume_file = temporary_file;
-
-            reader->volume_bytes_left = file_size + diff;
-        }
-        else {
-            reader->volume_bytes_left = file_descriptor->compressed_size;
-        }
+        reader->volume_bytes_left = file_descriptor->compressed_size;
     }
 
     success = true;
@@ -1416,7 +1388,16 @@ static bool unshield_inflate_old(/*{{{*/
   {
     size_t size;
 
-    if (stream.avail_in == 0 && bytes_left > 0)
+    if (stream.avail_in == 0 && bytes_left > 0 &&
+        reader->volume_bytes_left == 0 && reader->missing_marker_bytes > 0)
+    {
+      size = reader->missing_marker_bytes;
+      memcpy(input_buffer, END_OF_CHUNK + sizeof(END_OF_CHUNK) - size, size);
+      reader->missing_marker_bytes = 0;
+      stream.next_in = input_buffer;
+      stream.avail_in = (uInt)size;
+    }
+    else if (stream.avail_in == 0 && bytes_left > 0)
     {
       if (reader->volume_bytes_left == 0 && !unshield_reader_open_volume(reader, reader->volume + 1))
       {

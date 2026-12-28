@@ -49,6 +49,9 @@ char *unshield_get_base_directory_name(Unshield *unshield) {
     if (p) {
         UNSHIELD_ASSERT((unsigned int) (p - unshield->filename_pattern) < path_max);
         strncpy(dirname, unshield->filename_pattern, path_max - 1);
+        /* Keep the separator of a root directory. */
+        if (p == unshield->filename_pattern || p[-1] == ':')
+            p++;
         dirname[(p - unshield->filename_pattern)] = 0;
     } else
         strcpy(dirname, ".");
