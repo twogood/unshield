@@ -16,14 +16,12 @@
 #include <unistd.h>
 #include <getopt.h>
 #include "libunshield.h"
+#include "names.h"
 #ifdef HAVE_CONFIG_H
 #include "lib/unshield_config.h"
 #endif
 #if HAVE_FNMATCH
 #include <fnmatch.h>
-#endif
-#ifdef HAVE_ICONV
-#include <iconv.h>
 #endif
 
 #ifndef VERSION
@@ -87,10 +85,7 @@ static int is_version                 = -1;
 static const char* cab_file_name      = NULL;
 static char* const* path_names        = NULL;
 static int path_name_count            = 0;
-#ifdef HAVE_ICONV
 static const char* encoding           = NULL;
-iconv_t encoding_descriptor           = (iconv_t)-1;
-#endif
 
 static bool make_sure_directory_exists(const char* directory)/*{{{*/
 {
@@ -162,42 +157,6 @@ exit:
   return success;
 }/*}}}*/
 
-#ifdef HAVE_ICONV
-static bool convert_encoding(char *buffer, size_t size)
-{
-  bool success = false;
-  char *newbuf, *inbuf, *outbuf;
-  size_t inbytesleft, outbytesleft, newsize;
-
-  if (encoding_descriptor == (iconv_t)-1)
-    return true;
-
-  inbuf = buffer;
-  inbytesleft = strlen(buffer);
-  newbuf = outbuf = malloc(size);
-  outbytesleft = size - 1;
-
-  if (iconv(encoding_descriptor,
-          &inbuf, &inbytesleft,
-          &outbuf, &outbytesleft) == (size_t)-1)
-  {
-    fprintf(stderr, "Could not encode text to '%s' error %s\n",
-        encoding, strerror(errno));
-    goto exit;
-  }
-
-  newsize = (size_t)(outbuf - newbuf);
-  memcpy(buffer, newbuf, newsize);
-  buffer[newsize] = '\0';
-
-  success = true;
-
-exit:
-  free(newbuf);
-  return success;
-}
-#endif
-
 static void show_usage(const char* name)
 {
   fprintf(stderr,
@@ -216,12 +175,20 @@ static void show_usage(const char* name)
       "\t-g GROUP      Only list/extract this file group\n"
       "\t-h            Show this help message\n"
       "\t-i VERSION    Force InstallShield version number (don't autodetect)\n"
-      "\t-e ENCODING   Convert filename character encoding to local codepage from ENCODING (implicitly sets -R)\n"
+      "\t-e ENCODING   Encoding of the names in the cabinet. By default, this depends on\n"
+      "\t                the languages of the installer. Common encodings:\n"
+      "\t                CP1252 - Western European\n"
+      "\t                CP1250 - Central European\n"
+      "\t                CP1251 - Cyrillic\n"
+      "\t                CP932  - Japanese\n"
+      "\t                CP949  - Korean\n"
+      "\t                CP936  - Chinese (Simplified)\n"
+      "\t                CP950  - Chinese (Traditional)\n"
       "\t-j            Junk paths (do not make directories)\n"
       "\t-L            Make file and directory names lowercase\n"
       "\t-O            Use old compression (normally detected automatically)\n"
       "\t-r            Save raw data (do not decompress)\n"
-      "\t-R            Don't do any conversion to file and directory names when extracting\n"
+      "\t-R            Don't change file and directory names\n"
       "\t-t            Set the date and time of extracted files, and show them when listing files\n"
       "\t-V --version  Print copyright and version information\n"
       "\n"
@@ -281,13 +248,7 @@ static bool handle_parameters(
         break;
 
       case 'e':
-#ifdef HAVE_ICONV
         encoding = optarg;
-        raw_filename = true;
-#else
-        fprintf(stderr, "This version of Unshield is not built with encoding support.\n");
-        return false;
-#endif
         break;
 
       case 'j':
@@ -423,33 +384,10 @@ static bool is_path_safe(const char* path)
   return true;
 }
 
-/**
-  Skip as many directories as there are in the output directory, which the
-  user has chosen. Returns NULL if they are not there, which can happen if the
-  encoding of the path has been converted.
- */
-static const char* skip_output_directory(const char* path)
+/** relative is the part of the path that comes from the cabinet */
+static bool check_path(const char* path, const char* relative)
 {
-  const char* p = output_directory;
-
-  for (;;)
-  {
-    p = strchr(p, '/');
-    path = strchr(path, '/');
-    if (!path)
-      return NULL;
-    path++;
-    if (!p)
-      return path;
-    p++;
-  }
-}
-
-static bool check_path(const char* path)
-{
-  const char* relative = skip_output_directory(path);
-
-  if (relative && is_path_safe(relative))
+  if (is_path_safe(relative))
     return true;
 
   fprintf(stderr, "\n\nExtraction failed.\n");
@@ -469,6 +407,41 @@ static bool is_inside_directory(const char* path, const char* directory)
   return strncmp(path, directory, length) == 0 && path[length] == '/';
 }
 #endif
+
+/** Check that links do not lead out of the output directory. If a part of the path does
+    not exist, the parts before it are checked. */
+static bool check_real_path(const char* path)
+{
+#ifdef __GLIBC__
+  /* GNU extension: if a file does not exist, the buffer has the path up to there */
+#ifdef PATH_MAX
+  char real_path[PATH_MAX];
+  char real_output_directory[PATH_MAX];
+#else
+  char real_path[4096];
+  char real_output_directory[4096];
+#endif
+
+  make_sure_directory_exists(output_directory);
+  if (!realpath(output_directory, real_output_directory) ||
+      (!realpath(path, real_path) && errno != ENOENT))
+  {
+    fprintf(stderr, "Failed to check the path '%s': %s\n", path, strerror(errno));
+    return false;
+  }
+
+  if (!is_inside_directory(real_path, real_output_directory))
+  {
+    fprintf(stderr, "\n\nExtraction failed.\n");
+    fprintf(stderr, "Possible directory traversal attack for: %s\n", path);
+    fprintf(stderr, "To be placed at: %s\n\n", real_path);
+    return false;
+  }
+#else
+  (void)path;
+#endif
+  return true;
+}
 
 /** Creates an empty file with a new name in a directory. The name is short,
     because the names of the extracted files can be as long as possible.
@@ -531,22 +504,57 @@ static bool replace_file(const char* source, const char* target)
   return false;
 }
 
+/** Add a file group or directory from the cabinet, and a slash */
+static bool append_directory(char* path, size_t size, const char* name)
+{
+  size_t length;
+
+  if (!append_name(path, size, name, make_lowercase))
+    return false;
+
+  length = strlen(path);
+  if (path[length - 1] == '/')
+    return true;
+  if (length + 1 >= size)
+    return false;
+  strcpy(path + length, "/");
+  return true;
+}
+
+/** Use free() for the result */
+static char* get_file_name(Unshield* unshield, int index)
+{
+  return name_to_utf8(unshield_file_name(unshield, index));
+}
+
+static void print_extract_error(Unshield* unshield, int index)
+{
+  char* name = get_file_name(unshield, index);
+  fprintf(stderr, "Failed to extract file '%s'.%s\n", name ? name : "",
+      (log_level < 3) ? "Run unshield again with -D 3 for more information." : "");
+  free(name);
+}
+
 /** Failures are only warnings, because the file itself is extracted */
 static void set_file_date(Unshield* unshield, int index, const char* filename)
 {
   struct tm date;
   struct utimbuf times;
+  char* name = get_file_name(unshield, index);
 
   if (!unshield_file_date(unshield, index, &date))
   {
-    fprintf(stderr, "File '%s' has no date.\n", unshield_file_name(unshield, index));
-    return;
+    fprintf(stderr, "File '%s' has no date.\n", name ? name : "");
+    goto exit;
   }
 
   times.actime = time(NULL);
   times.modtime = mktime(&date);
   if (times.modtime == (time_t)-1 || utime(filename, &times) != 0)
-    fprintf(stderr, "Failed to set the date of file '%s'.\n", unshield_file_name(unshield, index));
+    fprintf(stderr, "Failed to set the date of file '%s'.\n", name ? name : "");
+
+exit:
+  free(name);
 }
 
 static bool extract_file(Unshield* unshield, const char* prefix, int index)
@@ -557,11 +565,10 @@ static bool extract_file(Unshield* unshield, const char* prefix, int index)
   int temporary_mode = -1;
   char* dirname;
   char* filename;
-  char* p;
-  int directory = unshield_file_directory(unshield, index);
+  char* relative; /* the part of filename that comes from the cabinet */
+  const char* directory = junk_paths ? NULL :
+    unshield_directory_name(unshield, unshield_file_directory(unshield, index));
   long int path_max;
-  char* real_output_directory;
-  char* real_filename;
 
   #ifdef PATH_MAX
     path_max = PATH_MAX;
@@ -571,13 +578,10 @@ static bool extract_file(Unshield* unshield, const char* prefix, int index)
       path_max = 4096;
   #endif
 
-  real_output_directory = malloc(path_max);
-  real_filename = malloc(path_max);
   dirname = malloc(path_max);
   filename = malloc(path_max);
   temporary = malloc(path_max);
-  if (real_output_directory == NULL || real_filename == NULL ||
-      dirname == NULL || filename == NULL || temporary == NULL)
+  if (dirname == NULL || filename == NULL || temporary == NULL)
   {
     fprintf(stderr,"Unable to allocate memory.");
     success=false;
@@ -585,151 +589,33 @@ static bool extract_file(Unshield* unshield, const char* prefix, int index)
   }
 
 
-  if(strlen(output_directory) < path_max-1)
-  {
-    strncpy(dirname, output_directory,path_max-1);
-    if (path_max > 0)
-      dirname[path_max - 1]= '\0';
-    strcat(dirname, "/");
-  }
-  else
+  if (snprintf(filename, path_max, "%s/", output_directory) >= path_max)
   {
     fprintf(stderr, "\nOutput directory exceeds maximum path length.\n");
-    success = false;
+    goto exit;
+  }
+  relative = filename + strlen(filename);
+
+  if ((prefix && prefix[0] && !append_directory(filename, path_max, prefix)) ||
+      (directory && directory[0] && !append_directory(filename, path_max, directory)) ||
+      !append_name(filename, path_max, unshield_file_name(unshield, index), make_lowercase))
+  {
+    fprintf(stderr, "\nPath exceeds maximum path length.\n");
     goto exit;
   }
 
-
-  if (prefix && prefix[0])
-  {
-    if(strlen(dirname)+strlen(prefix) < path_max-1)
-    {
-      strcat(dirname, prefix);
-      strcat(dirname, "/");
-    }
-    else
-    {
-    fprintf(stderr, "\nOutput directory exceeds maximum path length.\n");
-    success = false;
+  if (!check_path(filename, relative))
     goto exit;
-    }
-  }
 
-  if (!junk_paths && directory >= 0)
-  {
-    const char* tmp = unshield_directory_name(unshield, directory);
-    if (tmp && tmp[0])
-    {
-      if(strlen(dirname)+strlen(tmp) < path_max-1)
-      {
-        strcat(dirname, tmp);
-        strcat(dirname, "/");
-      }
-      else
-      {
-      fprintf(stderr, "\nOutput directory exceeds maximum path length.\n");
-      success = false;
-      goto exit;
-      }
-    }
-  }
+  strcpy(dirname, filename);
+  *(strrchr(dirname, '/') + 1) = '\0';
 
-  for (p = dirname + strlen(output_directory); *p != '\0'; p++)
-  {
-    switch (*p)
-    {
-      case '\\':
-        *p = '/';
-        break;
-
-      case ' ':
-      case '<':
-      case '>':
-      case '[':
-      case ']':
-        *p = '_';
-        break;
-
-      default:
-        if (!raw_filename)
-        {  
-          if (!isprint(*p))
-            *p = '_';
-          else if (make_lowercase)
-            *p = tolower(*p);
-        }
-        break;;
-    }
-  }
-
-#ifdef HAVE_ICONV
-  if (!convert_encoding(dirname, path_max))
-  {
-    success = false;
+  /* Check before folders are created, and again when all parts of the path exist */
+  if (!check_real_path(filename))
     goto exit;
-  }
-#endif
-
-
-#if 0
-  if (dirname[strlen(dirname)-1] != '/')
-    strcat(dirname, "/");
-#endif
-
-  if (!check_path(dirname))
-  {
-    success = false;
-    goto exit;
-  }
-
-  snprintf(filename, path_max, "%s%s", 
-      dirname, unshield_file_name(unshield, index));
-
-  for (p = filename + strlen(dirname); *p != '\0'; p++)
-  {
-    if (!raw_filename)
-    {
-      if (!isprint(*p))
-        *p = '_';
-      else if (make_lowercase)
-        *p = tolower(*p);
-    }
-  }
-
-#ifdef HAVE_ICONV
-  if (!convert_encoding(filename + strlen(dirname),
-      path_max - strlen(dirname)))
-  {
-    success = false;
-    goto exit;
-  }
-#endif
-
-  if (!check_path(filename))
-  {
-    success = false;
-    goto exit;
-  }
-
   make_sure_directory_exists(dirname);
-
-#ifdef __GLIBC__
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-result"
-  /* use GNU extension to return non-existing files to real_output_directory */
-  realpath(output_directory, real_output_directory);
-  realpath(filename, real_filename);
-#pragma GCC diagnostic pop
-  if (!is_inside_directory(real_filename, real_output_directory))
-  {
-    fprintf(stderr, "\n\nExtraction failed.\n");
-    fprintf(stderr, "Error: %s (%d).\n", strerror(errno), errno);
-    fprintf(stderr, "Possible directory traversal attack for: %s\n", filename);
-    fprintf(stderr, "To be placed at: %s\n\n", real_filename);
-    success = false;
+  if (!check_real_path(filename))
     goto exit;
-  }
-#endif
 
   printf("  extracting: %s\n", filename);
 
@@ -763,43 +649,48 @@ static bool extract_file(Unshield* unshield, const char* prefix, int index)
   if (success)
     success = replace_file(temporary, filename);
 
+  if (success && !remember_path(filename))
+    fprintf(stderr, "Warning: another file with the same path was replaced: %s\n", filename);
+
 exit:
   if (!success)
   {
-    fprintf(stderr, "Failed to extract file '%s'.%s\n",
-        unshield_file_name(unshield, index),
-        (log_level < 3) ? "Run unshield again with -D 3 for more information." : "");
+    print_extract_error(unshield, index);
     if (is_temporary_created)
       unlink(temporary);
     exit_status = 1;
   }
-  free(real_filename);
-  free(real_output_directory);
   free(dirname);
   free(filename);
   free(temporary);
   return success;
 }
 
+static bool is_match(const char* pattern, const char* name)
+{
+#if HAVE_FNMATCH
+  return fnmatch(pattern, name, 0) == 0;
+#else
+  return strcmp(pattern, name) == 0;
+#endif
+}
+
 static bool should_process_file(Unshield* unshield, int index)
 {
+  bool result = false;
+  char* name;
   int i;
 
   if (path_name_count == 0)
     return true;
 
-  for (i = 0; i < path_name_count; i++)
-  {
-#if HAVE_FNMATCH
-    if (fnmatch(path_names[i], unshield_file_name(unshield, index), 0) == 0)
-      return true;
-#else
-    if (strcmp(path_names[i], unshield_file_name(unshield, index)) == 0)
-      return true;
-#endif
-  }
+  name = get_file_name(unshield, index);
+  for (i = 0; i < path_name_count && !result; i++)
+    result = is_match(path_names[i], unshield_file_name(unshield, index)) ||
+      (name && is_match(path_names[i], name));
+  free(name);
 
-  return false;
+  return result;
 }
 
 /** Check if a file should be used, and report it if its entry in the header is damaged */
@@ -839,8 +730,10 @@ static int extract_helper(Unshield* unshield, const char* prefix, int first, int
 static bool test_file(Unshield* unshield, int index)
 {
   bool success = false;
+  char* name = get_file_name(unshield, index);
 
-  printf("  testing: %s\n", unshield_file_name(unshield, index));
+  printf("  testing: %s\n", name ? name : "");
+  free(name);
 
     switch (format)
     {
@@ -858,9 +751,7 @@ static bool test_file(Unshield* unshield, int index)
 
   if (!success)
   {
-    fprintf(stderr, "Failed to extract file '%s'.%s\n", 
-        unshield_file_name(unshield, index),
-        (log_level < 3) ? "Run unshield again with -D 3 for more information." : "");
+    print_extract_error(unshield, index);
     exit_status = 1;
   }
 
@@ -891,8 +782,9 @@ static bool list_components(Unshield* unshield)
   
   for (i = 0; i < count; i++)
   {
-    const char* name = unshield_component_name(unshield, i);
+    char* name = name_to_utf8(unshield_component_name(unshield, i));
     printf("%s\n", name ? name : "");
+    free(name);
   }
 
   printf("-------\n%i components\n", count);
@@ -911,8 +803,9 @@ static bool list_file_groups(Unshield* unshield)
   
   for (i = 0; i < count; i++)
   {
-    const char* name = unshield_file_group_name(unshield, i);
+    char* name = name_to_utf8(unshield_file_group_name(unshield, i));
     printf("%s\n", name ? name : "");
+    free(name);
   }
 
   printf("-------\n%i file groups\n", count);
@@ -931,16 +824,20 @@ static int list_files_helper(Unshield* unshield, const char* prefix, int first, 
     if (is_file_usable(unshield, i) && should_process_file(unshield, i))
     {
       bool has_prefix = prefix && prefix[0];
-      const char* directory = unshield_directory_name(unshield, unshield_file_directory(unshield, i));
-      const char* file_name = unshield_file_name(unshield, i);
+      char* group = name_to_utf8(prefix);
+      char* directory = name_to_utf8(unshield_directory_name(unshield, unshield_file_directory(unshield, i)));
+      char* file_name = get_file_name(unshield, i);
       size_t length;
       bool has_separator;
       char date[32] = "";
 
       valid_count++;
 
-      if (!directory)
-        directory = "";
+      if (!group || !directory || !file_name)
+      {
+        fprintf(stderr, "Unable to allocate memory.\n");
+        exit(1);
+      }
 
       length = strlen(directory);
       has_separator = length ? '\\' == directory[length - 1] : has_prefix;
@@ -955,9 +852,12 @@ static int list_files_helper(Unshield* unshield, const char* prefix, int first, 
 
       printf(" %8" SIZE_FORMAT "  %s%s%s%s%s%s\n",
           unshield_file_size(unshield, i), date,
-          has_prefix ? prefix : "", has_prefix ? "\\" : "",
+          group, has_prefix ? "\\" : "",
           directory, has_separator ? "" : "\\",
-          file_name ? file_name : "");
+          file_name);
+      free(group);
+      free(directory);
+      free(file_name);
     }
   }
 
@@ -965,6 +865,23 @@ static int list_files_helper(Unshield* unshield, const char* prefix, int first, 
 }/*}}}*/
 
 typedef int (*ActionHelper)(Unshield* unshield, const char* prefix, int first, int last);
+
+/** The name can be as it is shown, or as it is in the cabinet */
+static UnshieldFileGroup* find_file_group(Unshield* unshield, const char* name)
+{
+  UnshieldFileGroup* result = unshield_file_group_find(unshield, name);
+  int i;
+
+  for (i = 0; !result && i < unshield_file_group_count(unshield); i++)
+  {
+    char* shown = name_to_utf8(unshield_file_group_name(unshield, i));
+    if (shown && strcmp(shown, name) == 0)
+      result = unshield_file_group_get(unshield, i);
+    free(shown);
+  }
+
+  return result;
+}
 
 static bool do_action(Unshield* unshield, ActionHelper helper)
 {
@@ -977,10 +894,10 @@ static bool do_action(Unshield* unshield, ActionHelper helper)
   }
   else if (file_group_name)
   {
-    UnshieldFileGroup* file_group = unshield_file_group_find(unshield, file_group_name);
+    UnshieldFileGroup* file_group = find_file_group(unshield, file_group_name);
     printf("File group: %s\n", file_group_name);
     if (file_group)
-      count = helper(unshield, file_group_name, file_group->first_file, file_group->last_file);
+      count = helper(unshield, file_group->name, file_group->first_file, file_group->last_file);
   }
   else
   {
@@ -1069,17 +986,11 @@ int main(int argc, char* const argv[])
     goto exit;
   }
 
-#ifdef HAVE_ICONV
-  if (!unshield_is_unicode(unshield) && encoding != NULL)
+  if (!names_open(unshield, encoding, raw_filename))
   {
-    if ((encoding_descriptor = iconv_open("", encoding)) == (iconv_t)-1)
-    {
-      fprintf(stderr, "Cannot use encoding '%s' error %s\n",
-          encoding, strerror(errno));
-      goto exit;
-    }
+    fprintf(stderr, "Cannot use encoding '%s'\n", encoding);
+    goto exit;
   }
-#endif
 
   if (format == FORMAT_AUTO && (action == ACTION_EXTRACT || action == ACTION_TEST))
     format = unshield_is_old_compression(unshield) ? FORMAT_OLD : FORMAT_NEW;
@@ -1115,10 +1026,7 @@ int main(int argc, char* const argv[])
 
 exit:
   unshield_close(unshield);
-#ifdef HAVE_ICONV
-  if (encoding_descriptor != (iconv_t)-1)
-    iconv_close(encoding_descriptor);
-#endif
+  names_close();
   if (!success)
     exit_status = 1;
   return exit_status;
