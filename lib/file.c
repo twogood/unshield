@@ -327,6 +327,7 @@ typedef struct
   VolumeHeader      volume_header;
   unsigned          volume_bytes_left;
   unsigned          obfuscation_offset;
+  bool              stored; /* next to the cabinet, and not compressed */
 } UnshieldReader;
 
 static bool unshield_reader_open_volume(UnshieldReader* reader, int volume)/*{{{*/
@@ -644,6 +645,31 @@ int copy_file(Unshield* unshield, FILE* infile, FILE* outfile) {
 }
 
 
+static void unshield_reader_destroy(UnshieldReader* reader);
+
+/*
+ * Files next to the cabinet are in the folder of their file group, if it has one.
+ */
+static FILE* unshield_open_external(Unshield* unshield, int index, const char* directory, const char* name)/*{{{*/
+{
+    int i;
+
+    for (i = 0; i < unshield_file_group_count(unshield); i++)
+    {
+        const UnshieldFileGroup* group = unshield_file_group_get(unshield, i);
+        const char* folder = unshield_file_group_folder(group);
+
+        if (folder && *folder && group->first_file <= index && index <= group->last_file)
+        {
+            FILE* file = unshield_fopen_next_to_cabinet(unshield, folder, directory, name);
+            if (file)
+                return file;
+        }
+    }
+
+    return unshield_fopen_next_to_cabinet(unshield, NULL, directory, name);
+}/*}}}*/
+
 static UnshieldReader* unshield_reader_create_external(/*{{{*/
         Unshield* unshield,
         int index,
@@ -652,9 +678,8 @@ static UnshieldReader* unshield_reader_create_external(/*{{{*/
     bool success = false;
     const char* file_name = unshield_file_name(unshield, index);
     const char* directory_name = unshield_directory_name(unshield, file_descriptor->directory_index);
-    char* base_directory_name = unshield_get_base_directory_name(unshield);
-    long int path_max = unshield_get_path_max(unshield);
-    char* directory_and_filename = malloc(path_max);
+    long long file_size;
+    long long missing;
 
     UnshieldReader* reader = NEW1(UnshieldReader);
     if (!reader)
@@ -664,23 +689,40 @@ static UnshieldReader* unshield_reader_create_external(/*{{{*/
     reader->index             = index;
     reader->file_descriptor   = file_descriptor;
 
-    if (!directory_and_filename || !directory_name || !file_name)
+    if (!directory_name || !file_name)
     {
         unshield_error("Failed to get the path of file %i", index);
         goto exit;
     }
 
-    snprintf(directory_and_filename, path_max, "%s/%s/%s", base_directory_name, directory_name, file_name);
-
-    reader->volume_file = fopen(directory_and_filename, "rb");
+    reader->volume_file = unshield_open_external(unshield, index, directory_name, file_name);
     if (!reader->volume_file)
     {
-        unshield_error("Failed to open input file %s", directory_and_filename);
+        unshield_error("File %i (%s) is not inside the cabinet, and was not found next to it",
+            index, get_name_for_message(unshield, index));
         goto exit;
     }
 
-    if (file_descriptor->flags & UNSHIELD_FILE_COMPRESSED) {
-        long file_size = FSIZE(unshield, reader->volume_file);
+    file_size = unshield_fsize(unshield, reader->volume_file);
+    missing = (long long)file_descriptor->compressed_size - file_size;
+
+    /* Files are often stored as they are, also when they are marked as compressed.
+       Then both sizes are the same. */
+    reader->stored = !(file_descriptor->flags & UNSHIELD_FILE_COMPRESSED) ||
+        (file_descriptor->compressed_size == file_descriptor->expanded_size &&
+         !(missing > 0 && missing <= (long long)sizeof(END_OF_CHUNK)));
+
+    if (reader->stored) {
+        if (file_size != (long long)file_descriptor->expanded_size)
+        {
+            unshield_error("File %i (%s) next to the cabinet has %lld bytes, but should have %lld",
+                index, get_name_for_message(unshield, index), file_size,
+                (long long)file_descriptor->expanded_size);
+            goto exit;
+        }
+        reader->volume_bytes_left = file_descriptor->expanded_size;
+    }
+    else {
         FILE *temporary_file = NULL;
 
         /*
@@ -689,21 +731,19 @@ static UnshieldReader* unshield_reader_create_external(/*{{{*/
          * Workaround: Create a temporary file with the correct end of chunk.
          */
 
-        long diff = file_descriptor->compressed_size - file_size;
-        if (diff > 0) {
-            diff = MIN(sizeof(END_OF_CHUNK), diff);
+        if (missing > 0) {
+            size_t diff = (size_t)MIN((long long)sizeof(END_OF_CHUNK), missing);
             temporary_file = tmpfile();
             if (!temporary_file)
             {
                 unshield_error("Failed to create temporary file");
-                FCLOSE(unshield, reader->volume_file);
                 goto exit;
             }
             copy_file(reader->unshield, reader->volume_file, temporary_file);
             fwrite(END_OF_CHUNK + sizeof(END_OF_CHUNK) - diff, 1, diff, temporary_file);
             fseek(temporary_file, 0, SEEK_SET);
 
-            fclose(reader->volume_file);
+            FCLOSE(unshield, reader->volume_file);
             reader->volume_file = temporary_file;
 
             reader->volume_bytes_left = file_size + diff;
@@ -712,20 +752,14 @@ static UnshieldReader* unshield_reader_create_external(/*{{{*/
             reader->volume_bytes_left = file_descriptor->compressed_size;
         }
     }
-    else {
-        reader->volume_bytes_left = file_descriptor->expanded_size;
-    }
 
     success = true;
 
 exit:
-    FREE(base_directory_name);
-    FREE(directory_and_filename);
-
     if (success)
         return reader;
 
-    FREE(reader);
+    unshield_reader_destroy(reader);
     return NULL;
 }
 
@@ -838,6 +872,12 @@ bool unshield_file_save (Unshield* unshield, int index, const char* filename)/*{
 
   if (is_outside_cabinet(reader))
   {
+    /* This also reads files next to the cabinet, which do not depend on its compression. */
+    if (unshield->header_list->major_version <= 5 && !unshield->setup)
+    {
+      success = unshield_file_save_old(unshield, index, filename);
+      goto exit;
+    }
     unshield_error("File %i is not inside the cabinet.", index);
     goto exit;
   }
@@ -1374,12 +1414,11 @@ bool unshield_file_save_old(Unshield* unshield, int index, const char* filename)
             index, get_name_for_message(unshield, index));
         goto exit;
       }
-      unshield_error("File %i is not inside the cabinet. Trying external file!", index);
+      unshield_trace("File %i is not inside the cabinet. Trying external file!", index);
       unshield_reader_destroy(reader);
       reader = unshield_reader_create_external(unshield, index, file_descriptor);
       if (!reader)
       {
-          unshield_error("Failed to create data reader for file %i", index);
           goto exit;
       }
   }
@@ -1400,7 +1439,7 @@ bool unshield_file_save_old(Unshield* unshield, int index, const char* filename)
   unshield_trace("Bytes to write: %i", bytes_left);
 #endif
 
-  if (file_descriptor->flags & UNSHIELD_FILE_COMPRESSED)
+  if ((file_descriptor->flags & UNSHIELD_FILE_COMPRESSED) && !reader->stored)
   {
     if (!unshield_inflate_old(reader, input_buffer, output_buffer, output, filename, &total_written))
       goto exit;

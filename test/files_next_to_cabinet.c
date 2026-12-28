@@ -1,0 +1,147 @@
+/* InstallShield 5: files that are stored next to the cabinet, not inside it */
+#include <libunshield.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Keep checks active in Release builds too. */
+#define CHECK(condition) do { if (!(condition)) { \
+  fprintf(stderr, "Line %d: %s\n", __LINE__, #condition); \
+  exit(EXIT_FAILURE); } } while (0)
+
+enum
+{
+  DESCRIPTOR = 20,     /* from the start of the header */
+  LIST       = 0x280,  /* these are from the descriptor */
+  GROUP      = 0x290,
+  FOLDER     = 0x2f0,
+  FILE_TABLE = 0x320,
+  DIRECTORY  = 16,     /* these are from the file table */
+  NAME       = 32,
+  ENTRY      = 48,
+  SIZE       = DESCRIPTOR + FILE_TABLE + ENTRY + 0x3a,
+  LENGTH     = 1000
+};
+
+static const char* const IN_FOLDER = "cabinet/DISC/Sub/dir/FILE.TXT";
+static const char* const NO_FOLDER = "cabinet/dir/file.txt";
+static const char* const OUTSIDE = "file.txt";
+static uint8_t content[LENGTH + 1];
+
+static void put32(uint8_t* p, uint32_t value)
+{
+  for (unsigned i = 0; i < 4; ++i)
+    p[i] = (uint8_t)(value >> (8 * i));
+}
+
+static void write_file(const char* name, const void* data, size_t size)
+{
+  FILE* file = fopen(name, "wb");
+  CHECK(file != NULL);
+  CHECK(fwrite(data, 1, size, file) == size);
+  CHECK(fclose(file) == 0);
+}
+
+static bool save(const char* folder, const char* directory, uint8_t flags)
+{
+  static uint8_t header[SIZE];
+  static uint8_t result[LENGTH + 2];
+  uint8_t* descriptor = header + DESCRIPTOR;
+  uint8_t* table = descriptor + FILE_TABLE;
+  uint8_t* entry = table + ENTRY;
+  Unshield* unshield;
+  bool success;
+
+  memset(header, 0, sizeof(header));
+  put32(header, 0x28635349);
+  put32(header + 4, 0x01005201);
+  put32(header + 12, DESCRIPTOR);
+  put32(header + 16, SIZE - DESCRIPTOR);
+  put32(descriptor + 0x0c, FILE_TABLE);
+  put32(descriptor + 0x1c, 1); /* directories */
+  put32(descriptor + 0x28, 1); /* files */
+  put32(descriptor + 0x3e, LIST);
+  put32(descriptor + LIST + 4, GROUP);
+  if (folder)
+  {
+    put32(descriptor + GROUP + 0x58, FOLDER);
+    strcpy((char*)descriptor + FOLDER, folder);
+  }
+  put32(table, DIRECTORY);
+  put32(table + 4, ENTRY);
+  strcpy((char*)table + DIRECTORY, directory);
+  strcpy((char*)table + NAME, "file.txt");
+  put32(entry, NAME);
+  entry[8] = flags;
+  put32(entry + 0x0a, LENGTH);
+  put32(entry + 0x0e, LENGTH);
+  put32(entry + 0x26, SIZE);
+  write_file("cabinet/data1.cab", header, SIZE);
+
+  unshield = unshield_open("cabinet/data1.cab");
+  CHECK(unshield != NULL);
+  CHECK(unshield_is_old_compression(unshield));
+  remove("output");
+  success = unshield_file_save_old(unshield, 0, "output");
+  CHECK(unshield_file_save(unshield, 0, NULL) == success);
+  unshield_close(unshield);
+
+  if (success)
+  {
+    FILE* file = fopen("output", "rb");
+    CHECK(file != NULL);
+    CHECK(fread(result, 1, sizeof(result), file) == LENGTH);
+    CHECK(fclose(file) == 0);
+    CHECK(memcmp(result, content, LENGTH) == 0);
+  }
+  return success;
+}
+
+int main(void)
+{
+  for (unsigned i = 0; i < sizeof(content); ++i)
+    content[i] = (uint8_t)(i * 7 + 1);
+  remove(IN_FOLDER);
+  remove(NO_FOLDER);
+  write_file(OUTSIDE, content, LENGTH);
+
+  /* flags: 0 is not compressed, 4 is compressed. Equal sizes mean that it is not. */
+  for (uint8_t flags = 0; flags <= 4; flags += 4)
+  {
+    CHECK(!save(NULL, "dir", flags));
+    CHECK(!save("Disc\\sub", "dir", flags));
+
+    /* The folder of the file group, with other upper and lower case */
+    write_file(IN_FOLDER, content, LENGTH);
+    CHECK(save("Disc\\sub", "dir", flags));
+    CHECK(save("Disc\\sub\\", "DIR", flags));
+    CHECK(save("Disc", "sub\\dir", flags));
+    CHECK(save(NULL, "disc\\sub\\dir", flags));
+    CHECK(!save(NULL, "dir", flags));
+
+    /* The size is wrong. */
+    write_file(IN_FOLDER, content, LENGTH + 1);
+    CHECK(!save("Disc\\sub", "dir", flags));
+    write_file(IN_FOLDER, content, LENGTH - 100);
+    CHECK(!save("Disc\\sub", "dir", flags));
+    CHECK(remove(IN_FOLDER) == 0);
+
+    /* Without the folder */
+    write_file(NO_FOLDER, content, LENGTH);
+    CHECK(save(NULL, "dir", flags));
+    CHECK(save("missing", "dir", flags));
+    CHECK(remove(NO_FOLDER) == 0);
+
+    /* Outside the directory of the cabinet */
+    CHECK(!save("..", "", flags));
+    CHECK(!save("Disc\\..\\..", "", flags));
+    CHECK(!save(NULL, "..", flags));
+    CHECK(!save(NULL, "dir/../..", flags));
+  }
+
+  CHECK(remove(OUTSIDE) == 0);
+  remove("output");
+  CHECK(remove("cabinet/data1.cab") == 0);
+  return EXIT_SUCCESS;
+}

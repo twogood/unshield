@@ -314,4 +314,89 @@ const char* unshield_header_get_string(Header* header, uint32_t offset)
   return unshield_get_utf8_string(header, p);
 }
 
+/*
+ * Add a relative path from the cabinet to path, one component at a time. Each
+ * must exist. Upper and lower case may differ, but an exact match is preferred.
+ */
+static bool append_path(Unshield* unshield, char* path, size_t path_max, const char* relative)
+{
+  while (*relative)
+  {
+    size_t length = strcspn(relative, "/\\");
 
+    if (length > 0 && !(length == 1 && relative[0] == '.'))
+    {
+      size_t path_length = strlen(path);
+      struct dirent* entry;
+      bool found = false;
+      void* directory;
+
+      /* Do not let a cabinet refer to files in other places. */
+      if ((length == 2 && relative[0] == '.' && relative[1] == '.') || memchr(relative, ':', length))
+      {
+        unshield_error("Refusing the path '%s' of a file next to the cabinet", relative);
+        return false;
+      }
+
+      if (path_length + 1 + length + 1 > path_max)
+        return false;
+
+      directory = unshield_opendir(unshield, path);
+      if (!directory)
+        return false;
+
+      while ((entry = unshield_readdir(unshield, directory)) != NULL)
+      {
+        bool exact;
+
+        if (strlen(entry->d_name) != length || strncasecmp(entry->d_name, relative, length) != 0)
+          continue;
+
+        exact = strncmp(entry->d_name, relative, length) == 0;
+        if (!found || exact)
+        {
+          path[path_length] = '/';
+          memcpy(path + path_length + 1, entry->d_name, length + 1);
+          found = true;
+        }
+        if (exact)
+          break;
+      }
+
+      unshield_closedir(unshield, directory);
+      if (!found)
+        return false;
+    }
+
+    relative += length;
+    if (*relative)
+      ++relative;
+  }
+
+  return true;
+}
+
+/* folder may be NULL */
+FILE* unshield_fopen_next_to_cabinet(Unshield* unshield, const char* folder, const char* directory, const char* name)
+{
+  size_t path_max = (size_t)unshield_get_path_max(unshield);
+  char* base = unshield_get_base_directory_name(unshield);
+  char* path = malloc(path_max);
+  FILE* result = NULL;
+
+  if (base && path && strlen(base) < path_max)
+  {
+    strcpy(path, base);
+    if ((!folder || append_path(unshield, path, path_max, folder)) &&
+        append_path(unshield, path, path_max, directory) &&
+        append_path(unshield, path, path_max, name))
+    {
+      unshield_trace("Opening file '%s'", path);
+      result = unshield_fopen(unshield, path, "rb");
+    }
+  }
+
+  free(path);
+  free(base);
+  return result;
+}
