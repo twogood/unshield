@@ -84,6 +84,24 @@ static char* get_filename(Unshield* unshield, int index, const char* suffix) {
 }
 
 
+/** The cabinet file was found but has no list of files, and there is no header file */
+void unshield_report_missing_header(Unshield* unshield, int index)
+{
+  char* cabinet = get_filename(unshield, index, CABINET_SUFFIX);
+  char* header = get_filename(unshield, index, HEADER_SUFFIX);
+
+  if (cabinet && header)
+  {
+    char* p = unshield_get_last_path_separator(header);
+
+    unshield_error("%s does not contain the list of files. It is normally in %s, "
+        "which was not found in the same directory.", cabinet, p ? p + 1 : header);
+  }
+
+  free(cabinet);
+  free(header);
+}
+
 FILE* unshield_fopen_for_reading(Unshield* unshield, int index, const char* suffix)
 {
   if (unshield && unshield->setup)

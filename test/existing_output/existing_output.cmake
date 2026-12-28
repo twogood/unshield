@@ -60,4 +60,25 @@ if(NOT CMAKE_HOST_WIN32)
     if(IS_SYMLINK ${target} OR NOT text STREQUAL "old")
         message(SEND_ERROR "The symlink was not replaced")
     endif()
+
+    # The umask makes new files read-only
+    file(MAKE_DIRECTORY ${WORK_DIR}/umask/group/dir)
+    execute_process(
+        COMMAND sh -c "umask 0222; exec \"$0\" \"$@\"" ${UNSHIELD} -d ${WORK_DIR}/umask x ${WORK_DIR}/cabinet/data1.cab
+        RESULT_VARIABLE result
+        OUTPUT_VARIABLE output
+        ERROR_VARIABLE output
+    )
+    file(SHA256 ${DATA_DIR}/new.txt expected)
+    file(GLOB_RECURSE names ${WORK_DIR}/umask/*.txt)
+    list(LENGTH names count)
+    if(NOT result EQUAL 0 OR NOT count EQUAL 1)
+        message(SEND_ERROR "With umask 0222: exit code ${result}: ${output}")
+    else()
+        file(SHA256 ${names} actual)
+        execute_process(COMMAND sh -c "test ! -w \"$0\" || test $(id -u) = 0" ${names} RESULT_VARIABLE result)
+        if(NOT actual STREQUAL expected OR NOT result EQUAL 0)
+            message(SEND_ERROR "Wrong content or permissions with umask 0222")
+        endif()
+    endif()
 endif()
