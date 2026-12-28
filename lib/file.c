@@ -327,7 +327,7 @@ typedef struct
   VolumeHeader      volume_header;
   unsigned          volume_bytes_left;
   unsigned          obfuscation_offset;
-  bool              stored; /* next to the cabinet, and not compressed */
+  bool              is_compressed; /* the flag of the file can be wrong */
 } UnshieldReader;
 
 static bool unshield_reader_open_volume(UnshieldReader* reader, int volume)/*{{{*/
@@ -670,6 +670,22 @@ static FILE* unshield_open_external(Unshield* unshield, int index, const char* d
     return unshield_fopen_next_to_cabinet(unshield, NULL, directory, name);
 }/*}}}*/
 
+/*
+ * Can the compressed data of a file next to the cabinet, which starts at the
+ * beginning of the file, end as it should?
+ */
+static bool has_end_of_chunk(Unshield* unshield, FILE* file, uint64_t compressed_size)/*{{{*/
+{
+    uint8_t tail[sizeof(END_OF_CHUNK)];
+    bool result = compressed_size >= sizeof(tail) && compressed_size <= LONG_MAX &&
+        unshield_fseek(unshield, file, (long)(compressed_size - sizeof(tail)), SEEK_SET) == 0 &&
+        sizeof(tail) == unshield_fread(unshield, tail, 1, sizeof(tail), file) &&
+        memcmp(tail, END_OF_CHUNK, sizeof(tail)) == 0;
+
+    unshield_fseek(unshield, file, 0, SEEK_SET);
+    return result;
+}/*}}}*/
+
 static UnshieldReader* unshield_reader_create_external(/*{{{*/
         Unshield* unshield,
         int index,
@@ -707,12 +723,15 @@ static UnshieldReader* unshield_reader_create_external(/*{{{*/
     missing = (long long)file_descriptor->compressed_size - file_size;
 
     /* Files are often stored as they are, also when they are marked as compressed.
-       Then both sizes are the same. */
-    reader->stored = !(file_descriptor->flags & UNSHIELD_FILE_COMPRESSED) ||
-        (file_descriptor->compressed_size == file_descriptor->expanded_size &&
-         !(missing > 0 && missing <= (long long)sizeof(END_OF_CHUNK)));
+       Then both sizes are the same. A small file can also have the same size
+       when it really is compressed, but then it has an end of chunk marker,
+       or only a part of the marker is missing. */
+    reader->is_compressed = (file_descriptor->flags & UNSHIELD_FILE_COMPRESSED) &&
+        (file_descriptor->compressed_size != file_descriptor->expanded_size ||
+         (missing > 0 && missing <= (long long)sizeof(END_OF_CHUNK)) ||
+         has_end_of_chunk(unshield, reader->volume_file, file_descriptor->compressed_size));
 
-    if (reader->stored) {
+    if (!reader->is_compressed) {
         if (file_size != (long long)file_descriptor->expanded_size)
         {
             unshield_error("File %i (%s) next to the cabinet has %lld bytes, but should have %lld",
@@ -777,6 +796,7 @@ static UnshieldReader* unshield_reader_create(/*{{{*/
   reader->unshield          = unshield;
   reader->index             = index;
   reader->file_descriptor   = file_descriptor;
+  reader->is_compressed     = (file_descriptor->flags & UNSHIELD_FILE_COMPRESSED) != 0;
 
   if (!unshield_reader_open_volume(reader, file_descriptor->volume))
   {
@@ -1439,7 +1459,7 @@ bool unshield_file_save_old(Unshield* unshield, int index, const char* filename)
   unshield_trace("Bytes to write: %i", bytes_left);
 #endif
 
-  if ((file_descriptor->flags & UNSHIELD_FILE_COMPRESSED) && !reader->stored)
+  if (reader->is_compressed)
   {
     if (!unshield_inflate_old(reader, input_buffer, output_buffer, output, filename, &total_written))
       goto exit;

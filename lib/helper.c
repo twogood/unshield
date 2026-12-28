@@ -328,7 +328,7 @@ static bool append_path(Unshield* unshield, char* path, size_t path_max, const c
     {
       size_t path_length = strlen(path);
       struct dirent* entry;
-      bool found = false;
+      bool is_found = false;
       void* directory;
 
       /* Do not let a cabinet refer to files in other places. */
@@ -347,24 +347,24 @@ static bool append_path(Unshield* unshield, char* path, size_t path_max, const c
 
       while ((entry = unshield_readdir(unshield, directory)) != NULL)
       {
-        bool exact;
+        bool is_exact;
 
         if (strlen(entry->d_name) != length || strncasecmp(entry->d_name, relative, length) != 0)
           continue;
 
-        exact = strncmp(entry->d_name, relative, length) == 0;
-        if (!found || exact)
+        is_exact = strncmp(entry->d_name, relative, length) == 0;
+        if (!is_found || is_exact)
         {
           path[path_length] = '/';
           memcpy(path + path_length + 1, entry->d_name, length + 1);
-          found = true;
+          is_found = true;
         }
-        if (exact)
+        if (is_exact)
           break;
       }
 
       unshield_closedir(unshield, directory);
-      if (!found)
+      if (!is_found)
         return false;
     }
 

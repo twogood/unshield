@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <zlib.h>
 
 /* Keep checks active in Release builds too. */
 #define CHECK(condition) do { if (!(condition)) { \
@@ -33,6 +34,41 @@ static void put32(uint8_t* p, uint32_t value)
 {
   for (unsigned i = 0; i < 4; ++i)
     p[i] = (uint8_t)(value >> (8 * i));
+}
+
+/* Changes the content so that it is as long when it is compressed, and compresses it. */
+static void compress_to_same_size(uint8_t* compressed)
+{
+  static uint8_t buffer[2 * LENGTH];
+  uint32_t random = 1;
+
+  for (unsigned attempt = 0; attempt < 10 * LENGTH; ++attempt)
+  {
+    z_stream stream;
+
+    for (unsigned i = 0; i < LENGTH; ++i)
+    {
+      random = random * 1103515245u + 12345u;
+      content[i] = i < attempt % LENGTH ? 0 : (uint8_t)(random >> 16);
+    }
+
+    memset(&stream, 0, sizeof(stream));
+    CHECK(deflateInit2(&stream, Z_BEST_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) == Z_OK);
+    stream.next_in = content;
+    stream.avail_in = LENGTH;
+    stream.next_out = buffer;
+    stream.avail_out = sizeof(buffer);
+    CHECK(deflate(&stream, Z_SYNC_FLUSH) == Z_OK);
+    CHECK(stream.avail_in == 0);
+    deflateEnd(&stream);
+
+    if (stream.total_out == LENGTH)
+    {
+      memcpy(compressed, buffer, LENGTH);
+      return;
+    }
+  }
+  CHECK(!"no content found that has the same size when it is compressed");
 }
 
 static void write_file(const char* name, const void* data, size_t size)
@@ -138,6 +174,17 @@ int main(void)
     CHECK(!save("Disc\\..\\..", "", flags));
     CHECK(!save(NULL, "..", flags));
     CHECK(!save(NULL, "dir/../..", flags));
+  }
+
+  /* Really compressed, also when there is more data after it. */
+  {
+    static uint8_t compressed[LENGTH + 100];
+    compress_to_same_size(compressed);
+    write_file(NO_FOLDER, compressed, LENGTH);
+    CHECK(save(NULL, "dir", 4));
+    write_file(NO_FOLDER, compressed, sizeof(compressed));
+    CHECK(save(NULL, "dir", 4));
+    CHECK(remove(NO_FOLDER) == 0);
   }
 
   CHECK(remove(OUTSIDE) == 0);
