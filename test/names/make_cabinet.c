@@ -30,7 +30,7 @@ static const Cabinet CABINETS[] =
     "sub dir. \\[1]", { "Gru\xdf.txt", "\x80.txt", "\x81.txt", "\x82.txt", "a:b?.txt", "end. ", "tab\t.txt" } },
   { "none", "Files", NULL, NULL, "", { "\xe9.txt" } },
   { "mixed", "Files", "<Support>Japanese Files", "<Support>Russian Files", "", { "\x83\x5e.txt", "\x83\x5f.txt" } },
-  { "same", "Files", NULL, NULL, "", { "a?.txt", "a*.txt", "b.txt" } }
+  { "same", "My Files", NULL, NULL, "step pavement", { "a?.txt", "a*.txt", "b.txt" } }
 };
 
 static uint8_t data[SIZE + 5];

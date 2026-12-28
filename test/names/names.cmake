@@ -81,13 +81,14 @@ check(none "-L" "Names are read as CP1252" "files/é.txt")
 check(mixed "" "Use -e" "Files/%83^.txt" "Files/%83_.txt")
 
 if(NOT CMAKE_HOST_WIN32) # where these names are not possible
-    check(same "-R" "" "Files/a?.txt" "Files/a*.txt" "Files/b.txt")
+    check(same "-R" "" "My Files/step pavement/a?.txt"
+        "My Files/step pavement/a*.txt" "My Files/step pavement/b.txt")
 endif()
 
 # Different names that become the same: the last file is kept, with a warning
 run(${MAKE_CABINET} same)
 run(${UNSHIELD} -d same x data1.cab)
-if(NOT errors MATCHES "replaced: same/Files/a_.txt")
+if(NOT errors MATCHES "replaced: same/My Files/step pavement/a_.txt")
     message(SEND_ERROR "Expected a warning: ${errors}")
 endif()
 
