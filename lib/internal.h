@@ -105,6 +105,7 @@ const char* unshield_header_get_string(Header* header, uint32_t offset);
 uint8_t* unshield_header_get_buffer(Header* header, uint32_t offset);
 uint8_t* unshield_header_get_buffer_checked(Header* header, uint64_t offset, size_t need);
 char *unshield_get_last_path_separator(char *path);
+void unshield_report_missing_header(Unshield* unshield, int index);
 
 static inline void* unshield_fopen(Unshield* unshield, const char *filename, const char *modes)
 {
