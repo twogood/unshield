@@ -5,7 +5,9 @@
 #endif
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <fcntl.h>
 #include <ctype.h>
+#include <errno.h>
 #include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,7 +23,6 @@
 #endif
 #ifdef HAVE_ICONV
 #include <iconv.h>
-#include <errno.h>
 #endif
 
 #ifndef VERSION
@@ -33,6 +34,9 @@
 #ifdef _WIN32
   #define realpath(N,R) _fullpath((R),(N),_MAX_PATH)
   #include <direct.h>
+  #include <io.h>
+  #define WIN32_LEAN_AND_MEAN
+  #include <windows.h>
   #ifndef PATH_MAX
     #define PATH_MAX _MAX_PATH
   #endif
@@ -455,10 +459,63 @@ static bool is_inside_directory(const char* path, const char* directory)
 }
 #endif
 
+/** Creates an empty file with a new name in a directory. The name is short,
+    because the names of the extracted files can be as long as possible. */
+static bool create_temporary_file(const char* dirname, char* filename, size_t size)
+{
+  unsigned i;
+
+  for (i = 0; i < 1000; i++)
+  {
+    int fd;
+    int length = snprintf(filename, size, "%s.unshield%u.tmp", dirname, i);
+
+    if (length < 0 || (size_t)length >= size)
+    {
+      errno = ENAMETOOLONG;
+      break;
+    }
+
+#ifdef _WIN32
+    fd = _open(filename, _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY, _S_IREAD | _S_IWRITE);
+    if (fd >= 0)
+      _close(fd);
+#else
+    fd = open(filename, O_CREAT | O_EXCL | O_WRONLY, 0666);
+    if (fd >= 0)
+      close(fd);
+#endif
+    if (fd >= 0)
+      return true;
+
+    if (errno != EEXIST)
+      break;
+  }
+
+  fprintf(stderr, "Failed to create temporary file '%s': %s\n", filename, strerror(errno));
+  return false;
+}
+
+/** Both files are in the same directory, so the data is never moved */
+static bool replace_file(const char* source, const char* target)
+{
+#ifdef _WIN32
+  if (MoveFileExA(source, target, MOVEFILE_REPLACE_EXISTING))
+    return true;
+  fprintf(stderr, "Failed to rename '%s' to '%s': error %lu\n", source, target, (unsigned long)GetLastError());
+#else
+  if (rename(source, target) == 0)
+    return true;
+  fprintf(stderr, "Failed to rename '%s' to '%s': %s\n", source, target, strerror(errno));
+#endif
+  return false;
+}
+
 static bool extract_file(Unshield* unshield, const char* prefix, int index)
 {
   bool success = false;
-  bool may_exist = false; /* the output file, partially written */
+  bool is_temporary_created = false;
+  char* temporary;
   char* dirname;
   char* filename;
   char* p;
@@ -479,7 +536,9 @@ static bool extract_file(Unshield* unshield, const char* prefix, int index)
   real_filename = malloc(path_max);
   dirname = malloc(path_max);
   filename = malloc(path_max);
-  if (real_output_directory == NULL || real_filename == NULL)
+  temporary = malloc(path_max);
+  if (real_output_directory == NULL || real_filename == NULL ||
+      dirname == NULL || filename == NULL || temporary == NULL)
   {
     fprintf(stderr,"Unable to allocate memory.");
     success=false;
@@ -634,20 +693,28 @@ static bool extract_file(Unshield* unshield, const char* prefix, int index)
 #endif
 
   printf("  extracting: %s\n", filename);
-  may_exist = true;
+
+  /* Do not touch an existing file until the new one is complete. */
+  is_temporary_created = create_temporary_file(dirname, temporary, path_max);
+  if (!is_temporary_created)
+    goto exit;
+
   switch (format)
   {
     case FORMAT_AUTO: /* already resolved */
     case FORMAT_NEW:
-      success = unshield_file_save(unshield, index, filename);
+      success = unshield_file_save(unshield, index, temporary);
       break;
     case FORMAT_OLD:
-      success = unshield_file_save_old(unshield, index, filename);
+      success = unshield_file_save_old(unshield, index, temporary);
       break;
     case FORMAT_RAW:
-      success = unshield_file_save_raw(unshield, index, filename);
+      success = unshield_file_save_raw(unshield, index, temporary);
       break;
   }
+
+  if (success)
+    success = replace_file(temporary, filename);
 
 exit:
   if (!success)
@@ -655,14 +722,15 @@ exit:
     fprintf(stderr, "Failed to extract file '%s'.%s\n",
         unshield_file_name(unshield, index),
         (log_level < 3) ? "Run unshield again with -D 3 for more information." : "");
-    if (may_exist) /* never remove a file that we refused to write */
-      unlink(filename);
+    if (is_temporary_created)
+      unlink(temporary);
     exit_status = 1;
   }
   free(real_filename);
   free(real_output_directory);
   free(dirname);
   free(filename);
+  free(temporary);
   return success;
 }
 
