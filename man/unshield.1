@@ -33,7 +33,8 @@ Force InstallShield version number (don't autodetect)
 Use this option if you have a very old archive (generated with InstallShield <= 4) and / or the automatic detection fails
 .TP
 \fB\-e\fR ENCODING
-Convert filename character encoding to local codepage from ENCODING (implicitly sets -R)
+Encoding of the names in the cabinet, for example CP932. By default, this depends
+on the languages of the installer. Names are always shown and saved as UTF-8.
 .TP
 \fB\-j\fR
 Junk paths (do not make directories)
@@ -48,7 +49,9 @@ Use old compression. This is normally detected automatically.
 Save raw data (do not decompress)
 .TP
 \fB\-R\fR
-Don't do any conversion to file and directory names when extracting
+Don't change file and directory names. Without this option, characters that cannot
+be in file names on all systems are replaced with _, and bytes that cannot be read
+as characters are replaced with codes such as %83.
 .TP
 \fB\-V\fR, \fB\-\-version\fR
 Print version information

@@ -1,7 +1,7 @@
-add_executable(unshield unshield.c)
+add_executable(unshield unshield.c names.c)
 target_link_libraries(unshield libunshield)
-if(WIN32 AND HAVE_ICONV)
-    target_link_libraries(unshield iconv)
+if(HAVE_ICONV)
+    target_link_libraries(unshield Iconv::Iconv)
 endif()
 
 add_executable(unshield-deobfuscate unshield-deobfuscate.c)
