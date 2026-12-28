@@ -526,7 +526,9 @@ next_volume:
     volume_bytes_left_compressed = reader->file_descriptor->compressed_size;
   }
 
-  if (reader->file_descriptor->flags & UNSHIELD_FILE_COMPRESSED)
+  /* For a split file, the expanded size is that of the whole file, also if it is
+     not compressed. The compressed size is that of the part in this volume. */
+  if (reader->file_descriptor->flags & (UNSHIELD_FILE_COMPRESSED | UNSHIELD_FILE_SPLIT))
     reader->volume_bytes_left = volume_bytes_left_compressed;
   else
     reader->volume_bytes_left = volume_bytes_left_expanded;

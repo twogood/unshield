@@ -32,8 +32,9 @@ static void common_header(uint8_t* p)
   put32(p + 16, 0x276);
 }
 
-static void write_volume(const char* name, const uint8_t* data, size_t size,
-    unsigned first, unsigned last)
+/* The expanded size is that of the whole file, the compressed size that of the part. */
+static void write_volume_expanded(const char* name, const uint8_t* data, size_t size,
+    unsigned first, unsigned last, uint32_t expanded)
 {
   uint8_t cab[256] = {0};
   CHECK(size <= sizeof(cab) - 64);
@@ -42,13 +43,19 @@ static void write_volume(const char* name, const uint8_t* data, size_t size,
   put32(cab + 28, first);
   put32(cab + 32, last);
   put32(cab + 36, 64);
-  put32(cab + 40, 5);
+  put32(cab + 40, expanded);
   put32(cab + 44, (uint32_t)size);
   put32(cab + 48, 64);
-  put32(cab + 52, 5);
+  put32(cab + 52, expanded);
   put32(cab + 56, (uint32_t)size);
   memcpy(cab + 64, data, size);
   write_file(name, cab, 64 + size);
+}
+
+static void write_volume(const char* name, const uint8_t* data, size_t size,
+    unsigned first, unsigned last)
+{
+  write_volume_expanded(name, data, size, first, last, 5);
 }
 
 static size_t compressed_chunk(uint8_t* data)
@@ -161,6 +168,17 @@ int main(void)
 
   write_volume("data1.cab", data, 2, 0, 2);
   check_extract(false);
+
+  /* A split file that is not compressed */
+  file[8] = 1; /* FILE_SPLIT */
+  put32(file + 14, 10);
+  write_file("data1.hdr", hdr, sizeof(hdr));
+  write_volume_expanded("data1.cab", (const uint8_t*)"hell", 4, 1, 1, 10);
+  write_volume_expanded("data2.cab", (const uint8_t*)"ohello", 6, 1, 1, 10);
+  check_extract(true);
+  CHECK(remove("data2.cab") == 0);
+  check_extract(false);
+
   CHECK(remove("data1.hdr") == 0);
   CHECK(remove("data1.cab") == 0);
   CHECK(remove("output") == 0);
