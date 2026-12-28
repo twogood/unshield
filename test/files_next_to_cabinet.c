@@ -108,9 +108,10 @@ static void compress_to_same_size(uint8_t* compressed)
 
 #ifndef _WIN32
 /* Callbacks with files that are not a FILE*, as a user of the library can have */
-typedef struct { uint32_t magic; FILE* file; } MyFile;
+typedef struct { uint32_t magic; FILE* file; bool is_output; } MyFile;
 enum { MAGIC = 0x4d79466c };
 static int open_files;
+static bool is_output_full;
 
 static FILE* get_file(void* file)
 {
@@ -129,6 +130,7 @@ static void* my_fopen(const char* filename, const char* modes, void* userdata)
   CHECK(result != NULL);
   result->magic = MAGIC;
   result->file = file;
+  result->is_output = modes[0] == 'w';
   ++open_files;
   return result;
 }
@@ -137,6 +139,8 @@ static int my_fclose(void* file, void* userdata)
 {
   int result = fclose(get_file(file));
   (void)userdata;
+  if (is_output_full && ((MyFile*)file)->is_output)
+    result = EOF;
   free(file);
   --open_files;
   return result;
@@ -228,6 +232,10 @@ static bool save(const char* folder, const char* directory, uint8_t flags)
 #ifndef _WIN32
   unshield = unshield_open2("cabinet/data1.cab", &callbacks, NULL);
   CHECK(unshield != NULL);
+  is_output_full = true; /* the last data cannot be written */
+  CHECK(!unshield_file_save(unshield, 0, "output"));
+  CHECK(!unshield_file_save_old(unshield, 0, "output"));
+  is_output_full = false;
   CHECK(unshield_file_save_old(unshield, 0, "output") == success);
   unshield_close(unshield);
   CHECK(open_files == 0);

@@ -646,6 +646,17 @@ exit:
 
 static void unshield_reader_destroy(UnshieldReader* reader);
 
+/* The last data can be written when the file is closed, so that can fail too. */
+static bool close_output(Unshield* unshield, FILE** output, const char* filename)
+{
+  int result = *output ? unshield_fclose(unshield, *output) : 0;
+
+  *output = NULL;
+  if (result != 0)
+    unshield_error("Failed to write to file '%s' when closing it", filename);
+  return result == 0;
+}
+
 /* Does the cabinet say that its files are next to it? */
 static bool has_external_files(const Unshield* unshield)
 {
@@ -1120,7 +1131,7 @@ bool unshield_file_save (Unshield* unshield, int index, const char* filename)/*{
     }
   }
 
-  success = true;
+  success = close_output(unshield, &output, filename);
   
 exit:
 #if !USE_OUR_OWN_MD5
@@ -1261,7 +1272,7 @@ bool unshield_file_save_raw(Unshield* unshield, int index, const char* filename)
       }
   }
 
-  success = true;
+  success = close_output(unshield, &output, filename);
   
 exit:
   unshield_reader_destroy(reader);
@@ -1609,7 +1620,7 @@ bool unshield_file_save_old(Unshield* unshield, int index, const char* filename)
     goto exit;
   }
 
-  success = true;
+  success = close_output(unshield, &output, filename);
   
 exit:
   unshield_reader_destroy(reader);
