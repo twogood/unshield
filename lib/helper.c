@@ -376,17 +376,26 @@ static bool append_path(Unshield* unshield, char* path, size_t path_max, const c
   return true;
 }
 
-/* folder may be NULL */
+/* folder may be NULL. It can start with one "..", if the cabinet is in a directory of its own on the disc. */
 FILE* unshield_fopen_next_to_cabinet(Unshield* unshield, const char* folder, const char* directory, const char* name)
 {
   size_t path_max = (size_t)unshield_get_path_max(unshield);
   char* base = unshield_get_base_directory_name(unshield);
   char* path = malloc(path_max);
   FILE* result = NULL;
+  const char* start = "";
 
-  if (base && path && strlen(base) < path_max)
+  if (folder && folder[0] == '.' && folder[1] == '.' &&
+      (folder[2] == '\0' || folder[2] == '/' || folder[2] == '\\'))
+  {
+    start = "/..";
+    folder += 2;
+  }
+
+  if (base && path && strlen(base) + strlen(start) < path_max)
   {
     strcpy(path, base);
+    strcat(path, start);
     if ((!folder || append_path(unshield, path, path_max, folder)) &&
         append_path(unshield, path, path_max, directory) &&
         append_path(unshield, path, path_max, name))

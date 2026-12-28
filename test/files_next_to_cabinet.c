@@ -214,7 +214,11 @@ int main(void)
     CHECK(remove(NO_FOLDER) == 0);
 
     /* Outside the directory of the cabinet */
-    CHECK(!save("..", "", flags));
+    CHECK(save("..", "", flags)); /* one directory up is allowed for the folder */
+    CHECK(save("..\\", "", flags));
+    CHECK(!save("..\\cabinet\\..", "", flags));
+    CHECK(!save("..\\..", "", flags));
+    CHECK(!save("..", "..", flags));
     CHECK(!save("Disc\\..\\..", "", flags));
     CHECK(!save(NULL, "..", flags));
     CHECK(!save(NULL, "dir/../..", flags));
