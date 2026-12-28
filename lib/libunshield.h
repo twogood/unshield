@@ -29,16 +29,8 @@
 extern "C" {
 #endif
 
-#if defined(_WIN32) && defined(UNSHIELD_DYNAMIC_LIBRARY)
-#  if defined(UNSHIELD_EXPORTS)
-#    define UNSHIELD_API __declspec(dllexport)
-#  else
-#    define UNSHIELD_API __declspec(dllimport)
-#  endif
-#else
-#  define UNSHIELD_API
-#endif
- 
+#include "libunshield_export.h"
+
 typedef struct _Unshield Unshield;
 
 
@@ -135,9 +127,9 @@ UNSHIELD_API bool        unshield_file_is_valid      (Unshield* unshield, int in
 UNSHIELD_API bool        unshield_file_save          (Unshield* unshield, int index, const char* filename);
 UNSHIELD_API int         unshield_file_directory     (Unshield* unshield, int index);
 UNSHIELD_API size_t      unshield_file_size          (Unshield* unshield, int index);
-UNSHIELD_API bool        unshield_file_iso_date      (Unshield* unshield, int index, char* buf, size_t size);
-/* Returns 0 if the date is missing, invalid, or cannot be converted to time_t. */
-UNSHIELD_API time_t      unshield_file_timestamp     (Unshield* unshield, int index);
+/** Modification date and time, or false if the file has none. It is local time without
+    a time zone, as in zip files. tm_wday and tm_yday are not set, and tm_isdst is -1. */
+UNSHIELD_API bool        unshield_file_date          (Unshield* unshield, int index, struct tm* date);
 UNSHIELD_API uint64_t    unshield_file_size_compressed(Unshield* unshield, int index);
 /** Raw file flags (UNSHIELD_FILE_* bits), or 0 if the index is invalid. */
 UNSHIELD_API uint16_t    unshield_file_flags_raw      (Unshield* unshield, int index);
@@ -147,6 +139,11 @@ UNSHIELD_API bool unshield_file_save_raw(Unshield* unshield, int index, const ch
 
 /** Maybe it's just gzip without size? */
 UNSHIELD_API bool unshield_file_save_old(Unshield* unshield, int index, const char* filename);
+
+/** Detect if the files need unshield_file_save_old() rather than unshield_file_save(),
+    because of old compression or because they are stored outside the cabinet.
+    Returns false if it cannot be determined. */
+UNSHIELD_API bool unshield_is_old_compression(Unshield* unshield);
 
 /** Deobfuscate a buffer. Seed is 0 at file start */
 UNSHIELD_API void unshield_deobfuscate(unsigned char* buffer, size_t size, unsigned* seed);

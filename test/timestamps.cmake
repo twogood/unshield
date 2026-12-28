@@ -10,7 +10,7 @@ function(run)
 endfunction()
 
 # DOS date/time: 2024-06-15 12:34:56, zero date, invalid calendar/time fields.
-foreach(case valid valid_midnight valid_leap missing missing_zero month day february leap_century hour minute second)
+foreach(case valid valid_midnight valid_leap valid_1980 valid_2099 missing missing_zero month day february leap_century hour minute second)
     set(date 0x58cf)
     set(time 0x645c)
     set(expected missing)
@@ -26,6 +26,16 @@ foreach(case valid valid_midnight valid_leap missing missing_zero month day febr
         set(date 0x585d)
         set(expected "2024-02-29 12:34:56")
         set(timestamp 1709210096)
+    elseif(case STREQUAL "valid_1980") # real files have dates from wrong clocks, too
+        set(date 0x0021)
+        set(time 0)
+        set(expected "1980-01-01 00:00:00")
+        set(timestamp 315532800)
+    elseif(case STREQUAL "valid_2099")
+        set(date 0xee89)
+        set(time 0x8297)
+        set(expected "2099-04-09 16:20:46")
+        set(timestamp 4079434846)
     elseif(case STREQUAL "missing")
         set(date 0)
     elseif(case STREQUAL "month")
@@ -48,6 +58,15 @@ foreach(case valid valid_midnight valid_leap missing missing_zero month day febr
     endif()
     run("${PROBE}" prepare "${date}" "${time}" "${expected}" "${timestamp}")
     run("${UNSHIELD}" -t -d "${case}" x data1.cab)
+    run("${UNSHIELD}" -t l data1.cab)
+    if(expected STREQUAL "missing")
+        set(expected_text "-------------------")
+    else()
+        set(expected_text "${expected}")
+    endif()
+    if(NOT output MATCHES " 5  ${expected_text}  group.files.test.txt")
+        message(FATAL_ERROR "${expected_text} is not in the list: ${output}")
+    endif()
     if(NOT expected STREQUAL "missing")
         run("${PROBE}" check "${case}/group/files/test.txt" "${timestamp}")
         run("${UNSHIELD}" -d default x data1.cab)
@@ -57,10 +76,10 @@ foreach(case valid valid_midnight valid_leap missing missing_zero month day febr
     endif()
 endforeach()
 
-# Listing must not invent a date for invalid metadata.
+# Without -t, the list is as it always was
 run("${UNSHIELD}" l data1.cab)
-if(NOT output MATCHES "-------------------")
-    message(FATAL_ERROR "Missing date not marked in listing: ${output}")
+if(NOT output MATCHES " 5  group.files.test.txt")
+    message(FATAL_ERROR "The list has changed: ${output}")
 endif()
 
 # Fail before constructing the file path; diagnostics still need the file name.

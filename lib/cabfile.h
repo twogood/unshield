@@ -22,6 +22,9 @@ typedef struct
   uint32_t cab_descriptor_size;     /* 10 */
 } CommonHeader;
 
+/* Bit in volume_info, seen up to InstallShield 5: all files are next to the cabinet */
+#define VOLUME_INFO_EXTERNAL_FILES 0x20
+
 
 typedef struct
 {
@@ -50,6 +53,7 @@ typedef struct
   uint32_t file_table_size;               /* 14 */
   uint32_t file_table_size2;              /* 18 */
   uint32_t directory_count;               /* 1c */
+  uint16_t source_folder_count;           /* 22, only used up to InstallShield 5 */
   uint32_t file_count;                    /* 28 */
   uint32_t file_table_offset2;  /* 2c */
 
@@ -66,6 +70,8 @@ typedef struct
 {
   uint32_t name_offset;
   uint32_t directory_index;
+  uint16_t source_folder_index; /* only if there are source folders */
+  const char* name; /* set by unshield_file_name() */
   uint16_t flags;
   uint64_t expanded_size;
   uint64_t compressed_size;

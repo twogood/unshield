@@ -49,6 +49,9 @@ char *unshield_get_base_directory_name(Unshield *unshield) {
     if (p) {
         UNSHIELD_ASSERT((unsigned int) (p - unshield->filename_pattern) < path_max);
         strncpy(dirname, unshield->filename_pattern, path_max - 1);
+        /* Keep the separator of a root directory. */
+        if (p == unshield->filename_pattern || p[-1] == ':')
+            p++;
         dirname[(p - unshield->filename_pattern)] = 0;
     } else
         strcpy(dirname, ".");
@@ -83,6 +86,9 @@ static char* get_filename(Unshield* unshield, int index, const char* suffix) {
 
 FILE* unshield_fopen_for_reading(Unshield* unshield, int index, const char* suffix)
 {
+  if (unshield && unshield->setup)
+    return unshield_setup_fopen_for_reading(unshield->setup, index, suffix);
+
   if (unshield && unshield->filename_pattern)
   {
     FILE* result = NULL;
@@ -189,15 +195,29 @@ bool unshield_read_common_header(uint8_t** buffer, CommonHeader* common)
 /**
   Get pointer at cab descriptor + offset
   */
+uint8_t* unshield_header_get_buffer_checked(Header* header, uint64_t offset,
+                                            size_t need)
+{
+  uint64_t start;
+
+  if (!header || !header->data)
+    return NULL;
+
+  start = (uint64_t)header->common.cab_descriptor_offset + offset;
+
+  if (start > (uint64_t)header->size ||
+      (uint64_t)need > (uint64_t)header->size - start)
+    return NULL;
+
+  return header->data + start;
+}
+
 uint8_t* unshield_header_get_buffer(Header* header, uint32_t offset)
 {
-  if (offset)
-    return 
-      header->data +
-      header->common.cab_descriptor_offset +
-      offset;
-  else
+  if (!offset)
     return NULL;
+
+  return unshield_header_get_buffer_checked(header, offset, 1);
 }
 
 /**
@@ -240,8 +260,12 @@ static const char* unshield_utf16_to_utf8(Header* header, const uint16_t* utf16)
   int length = unshield_strlen_utf16(utf16);
   int buffer_size = 3 * length + 1;
   char* target = string_buffer->string = NEW(char, buffer_size);
+  /* unshield_strlen_utf16() has already advanced past the terminator,
+     so "length" counts the terminating zero as well.  Passing length + 1
+     made utf16_to_utf8() read one code unit past the end of a string that
+     was stored right at the end of the header buffer. */
   utf16_to_utf8(
-      utf16, length + 1,
+      utf16, length,
       (utf8_t*)target, buffer_size);
   return string_buffer->string;
 }
@@ -263,7 +287,139 @@ const char* unshield_get_utf8_string(Header* header, const void* buffer)
  */
 const char* unshield_header_get_string(Header* header, uint32_t offset)
 {
-  return unshield_get_utf8_string(header, unshield_header_get_buffer(header, offset));
+  uint8_t* p = unshield_header_get_buffer(header, offset);
+  uint64_t start, available;
+
+  if (!p)
+    return NULL;
+
+  start = (uint64_t)(p - header->data);
+  available = (uint64_t)header->size - start;
+
+  if (header->major_version >= 17)
+  {
+    const uint16_t* utf16 = (const uint16_t*)p;
+    uint64_t i, max = available / 2;
+
+    for (i = 0; i < max; i++)
+    {
+      if (!utf16[i])
+        return unshield_get_utf8_string(header, utf16);
+    }
+
+    return NULL;
+  }
+
+  /* Terminated if any NUL follows; do not scan the string for every reference */
+  if (start >= header->string_end)
+    return NULL;
+
+  return unshield_get_utf8_string(header, p);
+}
+
+/*
+ * Add a relative path from the cabinet to path, one component at a time. Each
+ * must exist. Upper and lower case may differ, but an exact match is preferred.
+ */
+static bool append_path(Unshield* unshield, char* path, size_t path_max, const char* relative)
+{
+  while (*relative)
+  {
+    size_t length = strcspn(relative, "/\\");
+
+    if (length > 0 && !(length == 1 && relative[0] == '.'))
+    {
+      size_t path_length = strlen(path);
+      struct dirent* entry;
+      bool is_found = false;
+      void* directory;
+
+      /* Do not let a cabinet refer to files in other places. */
+      if ((length == 2 && relative[0] == '.' && relative[1] == '.') || memchr(relative, ':', length))
+      {
+        unshield_error("Refusing the path '%s' of a file next to the cabinet", relative);
+        return false;
+      }
+
+      if (path_length + 1 + length + 1 > path_max)
+        return false;
+
+      directory = unshield_opendir(unshield, path);
+      if (!directory)
+        return false;
+
+      while ((entry = unshield_readdir(unshield, directory)) != NULL)
+      {
+        bool is_exact;
+
+        if (strlen(entry->d_name) != length || strncasecmp(entry->d_name, relative, length) != 0)
+          continue;
+
+        is_exact = strncmp(entry->d_name, relative, length) == 0;
+        if (!is_found || is_exact)
+        {
+          path[path_length] = '/';
+          memcpy(path + path_length + 1, entry->d_name, length + 1);
+          is_found = true;
+        }
+        if (is_exact)
+          break;
+      }
+
+      unshield_closedir(unshield, directory);
+      if (!is_found)
+        return false;
+    }
+
+    relative += length;
+    if (*relative)
+      ++relative;
+  }
+
+  return true;
+}
+
+/* start is relative to the directory of the cabinet, folder may be NULL */
+static FILE* fopen_below(Unshield* unshield, const char* start, const char* folder, const char* directory, const char* name)
+{
+  size_t path_max = (size_t)unshield_get_path_max(unshield);
+  char* base = unshield_get_base_directory_name(unshield);
+  char* path = malloc(path_max);
+  FILE* result = NULL;
+
+  if (base && path && strlen(base) + strlen(start) < path_max)
+  {
+    strcpy(path, base);
+    strcat(path, start);
+    if ((!folder || append_path(unshield, path, path_max, folder)) &&
+        append_path(unshield, path, path_max, directory) &&
+        append_path(unshield, path, path_max, name))
+    {
+      unshield_trace("Opening file '%s'", path);
+      result = unshield_fopen(unshield, path, "rb");
+    }
+  }
+
+  free(path);
+  free(base);
+  return result;
+}
+
+/* folder may be NULL. It can start with one "..", if the cabinet is in a directory of its own on the disc. */
+FILE* unshield_fopen_next_to_cabinet(Unshield* unshield, const char* folder, const char* directory, const char* name)
+{
+  if (folder && folder[0] == '.' && folder[1] == '.' &&
+      (folder[2] == '\0' || folder[2] == '/' || folder[2] == '\\'))
+    return fopen_below(unshield, "/..", folder + 2, directory, name);
+
+  return fopen_below(unshield, "", folder, directory, name);
+}
+
+/* folder is from the root of the disc, which is where the cabinet is, or one directory up */
+FILE* unshield_fopen_on_disc(Unshield* unshield, const char* folder, const char* name)
+{
+  FILE* file = fopen_below(unshield, "", folder, "", name);
+  return file ? file : fopen_below(unshield, "/..", folder, "", name);
 }
 
 /**
@@ -293,4 +449,3 @@ bool unshield_dos_to_tm(uint16_t dos_date, uint16_t dos_time, struct tm* tm)
     days++;
   return tm->tm_mday >= 1 && tm->tm_mday <= days;
 }
-

@@ -34,7 +34,8 @@ int main(int argc, char** argv)
     uint8_t cabinet[0x45] = {0};
     uint8_t* descriptor = header + 0x2a8;
     Unshield* archive;
-    char date[32];
+    struct tm date;
+    char text[32];
     assert(argc == 6);
     put32(header, 0x28635349);
     put32(header + 4, 0x01005000);
@@ -74,16 +75,16 @@ int main(int argc, char** argv)
     assert(archive);
     if (strcmp(argv[4], "missing") == 0)
     {
-      assert(!unshield_file_iso_date(archive, 0, date, sizeof(date)));
-      assert(date[0] == '\0');
-      assert(unshield_file_timestamp(archive, 0) == 0);
+      assert(!unshield_file_date(archive, 0, &date));
     }
     else
     {
-      assert(unshield_file_iso_date(archive, 0, date, sizeof(date)));
-      assert(strcmp(date, argv[4]) == 0);
-      assert(unshield_file_timestamp(archive, 0) == (time_t)strtoll(argv[5], NULL, 10));
+      assert(unshield_file_date(archive, 0, &date));
+      assert(strftime(text, sizeof(text), "%Y-%m-%d %H:%M:%S", &date) > 0);
+      assert(strcmp(text, argv[4]) == 0);
+      assert(mktime(&date) == (time_t)strtoll(argv[5], NULL, 10));
     }
+    assert(!unshield_file_date(archive, 1, &date)); /* no such file */
     unshield_close(archive);
   }
   else

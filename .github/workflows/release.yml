@@ -1,0 +1,123 @@
+name: Release binaries
+
+# Builds standalone Windows programs and attaches them to a release when it is
+# published. Run it by hand to add or replace the files of an existing release,
+# 1.7.0 or later: static builds do not work in older versions.
+# Pull requests that change this file only build the files.
+
+on:
+  release:
+    types: [ published ]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of an existing release, 1.7.0 or later
+        required: true
+        type: string
+  pull_request:
+    branches: [ main ]
+    paths: [ .github/workflows/release.yml ]
+
+permissions:
+  contents: read
+
+env:
+  # Empty for pull requests
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  windows:
+    runs-on: windows-latest
+
+    strategy:
+      matrix:
+        include:
+        - { arch: x64, msystem: ucrt64, msys-env: mingw-w64-ucrt-x86_64 }
+        - { arch: x86, msystem: mingw32, msys-env: mingw-w64-i686 }
+
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        ref: ${{ env.TAG && format('refs/tags/{0}', env.TAG) || '' }}
+
+    - name: Setup dependencies
+      uses: msys2/setup-msys2@v2
+      with:
+        msystem: ${{ matrix.msystem }}
+        suppress-deprecation-warnings: ${{ matrix.msystem == 'mingw32' && 'msystem-mingw32' || '' }}
+        install: >-
+          ${{ matrix.msys-env }}-gcc
+          ${{ matrix.msys-env }}-cmake
+          ${{ matrix.msys-env }}-ninja
+          ${{ matrix.msys-env }}-libiconv
+          ${{ matrix.msys-env }}-openssl
+          ${{ matrix.msys-env }}-zlib
+
+    - name: Build and test
+      shell: msys2 {0}
+      run: |
+        cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_STATIC=ON -DBUILD_TESTING=ON
+        cmake --build build
+        ctest --test-dir build --output-on-failure
+        cmake --install build --strip --prefix install
+
+    - name: Collect files
+      shell: msys2 {0}
+      run: |
+        mkdir -p package/licenses
+        cp install/bin/unshield.exe LICENSE README.md package/
+        # Licenses of the libraries that are linked into unshield.exe
+        for library in openssl zlib libiconv; do
+          cp -r "$MINGW_PREFIX/share/licenses/$library" package/licenses/
+        done
+
+    - name: Check that the program runs without other DLLs
+      shell: pwsh
+      run: |
+        $env:PATH = "$env:SystemRoot\System32"
+        $version = (& .\package\unshield.exe -V | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0) { throw "unshield.exe failed with exit code $LASTEXITCODE" }
+        Write-Host $version
+        if ($env:TAG -and -not $version.StartsWith("Unshield version $env:TAG. ")) {
+          throw "Version '$version' does not match tag '$env:TAG'"
+        }
+
+    - name: Create zip file
+      shell: pwsh
+      env:
+        ARCH: ${{ matrix.arch }}
+      run: |
+        $version = if ($env:TAG) { $env:TAG } else { 'dev' }
+        Compress-Archive -Path package\* -DestinationPath "unshield-$version-windows-$env:ARCH.zip"
+
+    - uses: actions/upload-artifact@v7
+      with:
+        name: windows-${{ matrix.arch }}
+        path: unshield-*.zip
+        if-no-files-found: error
+
+  attach:
+    if: github.event_name != 'pull_request'
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # For the attestation
+      id-token: write
+      attestations: write
+
+    steps:
+    - uses: actions/download-artifact@v8
+      with:
+        merge-multiple: true
+
+    - name: Attest where the files were built
+      uses: actions/attest@v4
+      with:
+        subject-path: unshield-*.zip
+
+    - name: Attach to the release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: gh release upload "$TAG" unshield-*.zip --clobber
