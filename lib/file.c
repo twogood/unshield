@@ -1128,7 +1128,7 @@ bool unshield_file_save (Unshield* unshield, int index, const char* filename)/*{
     goto exit;
   }
 
-  if (unshield->header_list->major_version >= 6)
+  if (unshield_has_checksums(unshield))
   {
     unsigned char md5result[16];
 #if USE_OUR_OWN_MD5

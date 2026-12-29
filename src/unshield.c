@@ -85,6 +85,7 @@ static int is_version                 = -1;
 static const char* cab_file_name      = NULL;
 static char* const* path_names        = NULL;
 static int path_name_count            = 0;
+static int tested_file_count          = 0;
 static const char* encoding           = NULL;
 
 static bool make_sure_directory_exists(const char* directory)/*{{{*/
@@ -202,7 +203,7 @@ static void show_usage(const char* name)
       "Other:\n"
       "\tCABFILE       The file to list or extract contents of. Can also be\n"
       "\t                a single-file installer (setup.exe) with a cabinet in it\n"
-      "\tFILENAME...   Optionally specify names of specific files to extract"
+      "\tFILENAME...   Optionally specify names of specific files to list, test or extract"
 #if HAVE_FNMATCH
       " (wildcards are supported)"
 #endif
@@ -765,12 +766,25 @@ static int test_helper(Unshield* unshield, const char* prefix, int first, int la
   
   for (i = first; i <= last; i++)
   {
-    if (is_file_usable(unshield, i) && test_file(unshield, i))
+    if (is_file_usable(unshield, i)
+        && should_process_file(unshield, i)
+        && test_file(unshield, i))
       count++;
   }
 
+  tested_file_count += count;
   return count;
 }/*}}}*/
+
+/** Damage can go unnoticed without checksums, so do not let the user think that all is well */
+static void warn_if_checksums_not_verified(Unshield* unshield)
+{
+  if (!unshield_has_checksums(unshield))
+    fprintf(stderr, "Warning: This cabinet has no checksums, so some damage cannot be detected.\n");
+  else if (format != FORMAT_NEW)
+    fprintf(stderr, "Warning: Checksums are not verified with the %s option, so some damage cannot be detected.\n",
+        format == FORMAT_RAW ? "-r" : "-O");
+}
 
 static bool list_components(Unshield* unshield)
 {
@@ -1021,6 +1035,8 @@ int main(int argc, char* const argv[])
       if (make_lowercase)
         fprintf(stderr, "Make lowercase (-L) option has no effect with test (t) command.\n");
       success = do_action(unshield, test_helper);
+      if (success && exit_status == 0 && tested_file_count > 0)
+        warn_if_checksums_not_verified(unshield);
       break;
   }
 
