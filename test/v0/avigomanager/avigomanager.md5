@@ -23,15 +23,15 @@ cd8818345ab13e0bf7627035c8a746ad  ./AVIGO/Spanish/AVIGOMAN.HLP
 77abaeafbb2340ec06bd83da4b3c0418  ./AVIGO/SyncMovie.avi
 4aec6b69fd4237a2a0562974e55537ef  ./AVIGO/language.lng
 9cb48c7068f6d9389493b0f1035ab204  ./AVIGO/translat.lng
-5f854403d1e201a397151610fb9c80dd  ./AVIGO_DLL's/DLGDLL.dll
-54584845c6f232a18e4c8f7c59aeca09  ./AVIGO_DLL's/cw3220.dll
-15f24a05040bb34765c852942480dc0d  ./AVIGO_DLL's/io_common.dll
-5beb2e7cb566e103480f3f4c3b99f006  ./AVIGO_DLL's/io_error.dll
-b83f81c70983c28252c452fcdce906de  ./AVIGO_DLL's/io_ircomm.dll
-955db4b34095dc7340c82a8e328c4aa3  ./AVIGO_DLL's/io_obex.dll
-989c75747c7b24caacf2e4df0330f45c  ./AVIGO_DLL's/io_tiobex.dll
-149f277034310ea0e204a5ded4502c26  ./AVIGO_DLL's/tops.dll
-41b7178b258b97248a2e31d6771cf6f3  ./AVIGO_DLL's/update.dll
+5f854403d1e201a397151610fb9c80dd  ./AVIGO DLL's/DLGDLL.dll
+54584845c6f232a18e4c8f7c59aeca09  ./AVIGO DLL's/cw3220.dll
+15f24a05040bb34765c852942480dc0d  ./AVIGO DLL's/io_common.dll
+5beb2e7cb566e103480f3f4c3b99f006  ./AVIGO DLL's/io_error.dll
+b83f81c70983c28252c452fcdce906de  ./AVIGO DLL's/io_ircomm.dll
+955db4b34095dc7340c82a8e328c4aa3  ./AVIGO DLL's/io_obex.dll
+989c75747c7b24caacf2e4df0330f45c  ./AVIGO DLL's/io_tiobex.dll
+149f277034310ea0e204a5ded4502c26  ./AVIGO DLL's/tops.dll
+41b7178b258b97248a2e31d6771cf6f3  ./AVIGO DLL's/update.dll
 0aba3f8d3a59754306d75c157e1d2b0a  ./DAO_Reg/dao350.dll
 87a2adf125be51cdd5d8d3843e0f0b7e  ./DAO_UnReg/Dao2535.tlb
 5caa91bc875bfdfd4066b1abdfcd6831  ./English/Readme.txt

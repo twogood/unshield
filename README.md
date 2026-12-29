@@ -163,6 +163,29 @@ unshield -d extracted x setup.exe
 
 See `unshield -h` or the [manual page](man/unshield.1) for more options.
 
+### Names with special characters
+
+Cabinets do not say which encoding their file names have. Unshield selects it
+from the languages of the installer, and tells which one it uses. If the names
+are wrong, or have codes such as `%83`, use `-e` with another encoding. Try it
+with `l` first:
+
+``` sh
+unshield -e CP932 l data1.cab
+```
+
+| Encoding | Languages                                               |
+|----------|---------------------------------------------------------|
+| `CP1252` | Western European, such as French, German and Spanish    |
+| `CP1250` | Central European, such as Czech, Hungarian and Polish   |
+| `CP1251` | Cyrillic, such as Bulgarian and Russian                 |
+| `CP932`  | Japanese                                                |
+| `CP949`  | Korean                                                  |
+| `CP936`  | Chinese (Simplified)                                    |
+| `CP950`  | Chinese (Traditional)                                   |
+
+Cabinets from InstallShield 17 and later use Unicode, and do not need this.
+
 ### Troubleshooting extraction failures
 
 First check that you have the latest version. Compare the output of

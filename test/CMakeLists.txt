@@ -51,6 +51,7 @@ set_tests_properties(timestamps PROPERTIES ENVIRONMENT "TZ=UTC0"
     ENVIRONMENT_MODIFICATION PATH=path_list_append:$<TARGET_RUNTIME_DLL_DIRS:test_timestamps>)
 
 add_subdirectory(existing_output)
+add_subdirectory(names)
 add_subdirectory(open_errors)
 add_subdirectory(security)
 add_subdirectory(test_command)

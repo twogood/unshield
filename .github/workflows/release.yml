@@ -49,7 +49,6 @@ jobs:
           ${{ matrix.msys-env }}-gcc
           ${{ matrix.msys-env }}-cmake
           ${{ matrix.msys-env }}-ninja
-          ${{ matrix.msys-env }}-libiconv
           ${{ matrix.msys-env }}-openssl
           ${{ matrix.msys-env }}-zlib
 
@@ -67,7 +66,7 @@ jobs:
         mkdir -p package/licenses
         cp install/bin/unshield.exe LICENSE README.md package/
         # Licenses of the libraries that are linked into unshield.exe
-        for library in openssl zlib libiconv; do
+        for library in openssl zlib; do
           cp -r "$MINGW_PREFIX/share/licenses/$library" package/licenses/
         done
 
