@@ -31,7 +31,6 @@
 #define FREE(ptr)       { if (ptr) { free(ptr); ptr = NULL; } }
 
 #ifdef _WIN32
-  #define realpath(N,R) _fullpath((R),(N),_MAX_PATH)
   #include <direct.h>
   #include <io.h>
   #include <sys/utime.h>
@@ -396,7 +395,7 @@ static bool check_path(const char* path, const char* relative)
   return false;
 }
 
-#ifdef __GLIBC__
+#ifndef _WIN32
 /** Both are absolute paths, as returned by realpath() */
 static bool is_inside_directory(const char* path, const char* directory)
 {
@@ -405,43 +404,61 @@ static bool is_inside_directory(const char* path, const char* directory)
   if (length > 0 && directory[length - 1] == '/') /* the root directory */
     length--;
 
-  return strncmp(path, directory, length) == 0 && path[length] == '/';
+  return strncmp(path, directory, length) == 0 && (path[length] == '/' || path[length] == '\0');
+}
+
+/** Like realpath() for the longest part of the path that exists */
+static char* real_existing_path(const char* path)
+{
+  char* existing = strdup(path);
+  char* result = NULL;
+
+  while (existing && !(result = realpath(existing, NULL)) && errno == ENOENT)
+  {
+    char* slash = strrchr(existing, '/');
+    if (!slash)
+      break;
+    *slash = '\0';
+  }
+
+  FREE(existing);
+  return result;
 }
 #endif
 
 /** Check that links do not lead out of the output directory. If a part of the path does
-    not exist, the parts before it are checked. */
+    not exist, the parts before it are checked. A link to something that does not exist is
+    not followed when files and folders are created. */
 static bool check_real_path(const char* path)
 {
-#ifdef __GLIBC__
-  /* GNU extension: if a file does not exist, the buffer has the path up to there */
-#ifdef PATH_MAX
-  char real_path[PATH_MAX];
-  char real_output_directory[PATH_MAX];
-#else
-  char real_path[4096];
-  char real_output_directory[4096];
-#endif
+#ifndef _WIN32
+  bool success = false;
+  char* real_path = NULL;
+  char* real_output_directory;
 
   make_sure_directory_exists(output_directory);
-  if (!realpath(output_directory, real_output_directory) ||
-      (!realpath(path, real_path) && errno != ENOENT))
-  {
-    fprintf(stderr, "Failed to check the path '%s': %s\n", path, strerror(errno));
-    return false;
-  }
+  real_output_directory = realpath(output_directory, NULL);
+  if (real_output_directory)
+    real_path = real_existing_path(path);
 
-  if (!is_inside_directory(real_path, real_output_directory))
+  if (!real_path)
+    fprintf(stderr, "Failed to check the path '%s': %s\n", path, strerror(errno));
+  else if (!is_inside_directory(real_path, real_output_directory))
   {
     fprintf(stderr, "\n\nExtraction failed.\n");
     fprintf(stderr, "Possible directory traversal attack for: %s\n", path);
     fprintf(stderr, "To be placed at: %s\n\n", real_path);
-    return false;
   }
+  else
+    success = true;
+
+  FREE(real_path);
+  FREE(real_output_directory);
+  return success;
 #else
   (void)path;
-#endif
   return true;
+#endif
 }
 
 /** Creates an empty file with a new name in a directory. The name is short,
