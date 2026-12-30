@@ -91,17 +91,32 @@ if(NOT CMAKE_HOST_WIN32) # where these names are not possible
         check(none "-R -e CP1252" "" "Files/é.txt")
     endif()
 
-    # A link leads out of the output directory. Only glibc has what is needed to check this.
-    if(HAS_GLIBC)
+    # A link leads out of the output directory
+    function(check_link link)
         run(${MAKE_CABINET} same)
-        file(MAKE_DIRECTORY ${WORK_DIR}/outside "${WORK_DIR}/link")
-        file(CREATE_LINK ../outside "${WORK_DIR}/link/My Files" SYMBOLIC)
+        file(REMOVE_RECURSE ${WORK_DIR}/outside ${WORK_DIR}/link)
+        file(MAKE_DIRECTORY ${WORK_DIR}/outside/existing)
+        cmake_path(GET link PARENT_PATH parent)
+        file(MAKE_DIRECTORY "${WORK_DIR}/link/${parent}")
+        file(CREATE_LINK ${WORK_DIR}/outside/${ARGV1} "${WORK_DIR}/link/${link}" SYMBOLIC)
         execute_process(COMMAND ${UNSHIELD} -d link x data1.cab
             WORKING_DIRECTORY ${WORK_DIR} RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE errors)
-        file(GLOB files ${WORK_DIR}/outside/*)
-        if(result EQUAL 0 OR files OR NOT errors MATCHES "directory traversal")
-            message(SEND_ERROR "Exit code ${result} for a link, created ${files}: ${errors}")
+        file(GLOB_RECURSE files LIST_DIRECTORIES TRUE ${WORK_DIR}/outside/*)
+        if(result EQUAL 0 OR NOT files STREQUAL "${WORK_DIR}/outside/existing" OR NOT errors MATCHES "${ARGV2}")
+            message(SEND_ERROR "Exit code ${result} for the link ${link}, outside has ${files}: ${errors}")
         endif()
+    endfunction()
+    check_link("My Files" "" "directory traversal")
+    check_link("My Files/step pavement" existing "directory traversal")
+    check_link("My Files" missing "Failed to create")
+
+    # A link inside the output directory, and an output directory that is a link, are fine
+    file(MAKE_DIRECTORY ${WORK_DIR}/inside/other)
+    file(CREATE_LINK other "${WORK_DIR}/inside/My Files" SYMBOLIC)
+    file(CREATE_LINK inside ${WORK_DIR}/output-link SYMBOLIC)
+    run(${UNSHIELD} -d output-link x data1.cab)
+    if(NOT EXISTS "${WORK_DIR}/inside/other/step pavement/b.txt")
+        message(SEND_ERROR "Nothing was extracted through the links: ${output}${errors}")
     endif()
 endif()
 
