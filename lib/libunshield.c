@@ -450,37 +450,44 @@ static void unshield_header_destroy(Header* header)
   free(header);
 }
 
-static bool unshield_read_common_header_from(Unshield* unshield, int index, const char* suffix, CommonHeader* common)
+static bool unshield_read_common_header_from(Unshield* unshield, FILE* file, CommonHeader* common)
 {
   uint8_t data[COMMON_HEADER_SIZE];
   uint8_t* p = data;
-  bool is_read;
-  FILE* file = unshield_fopen_for_reading(unshield, index, suffix);
-
-  if (!file)
-    return false;
-
-  is_read = unshield_fread(unshield, data, 1, sizeof(data), file) == sizeof(data);
-  FCLOSE(unshield, file);
 
   /* Check the signature here to not report an error */
-  return is_read && READ_UINT32(data) == CAB_SIGNATURE &&
+  return unshield_fread(unshield, data, 1, sizeof(data), file) == sizeof(data) &&
+    READ_UINT32(data) == CAB_SIGNATURE &&
     unshield_read_common_header(&p, common);
 }
 
 /**
-  Check if a .hdr file is left over from another build: the .cab file has its
-  own cabinet descriptor, and was made by another version of InstallShield
+  Check if an open .hdr file is left over from another build: the .cab file has
+  its own cabinet descriptor, and was made by another version of InstallShield
  */
-static bool unshield_is_leftover_header(Unshield* unshield, int index)
+static bool unshield_is_leftover_header(Unshield* unshield, int index, FILE* header_file)
 {
   CommonHeader cabinet;
   CommonHeader header;
+  bool has_descriptor;
+  bool is_leftover;
+  FILE* file = unshield_fopen_for_reading(unshield, index, CABINET_SUFFIX);
 
-  return unshield_read_common_header_from(unshield, index, CABINET_SUFFIX, &cabinet) &&
-    cabinet.cab_descriptor_size != 0 &&
-    unshield_read_common_header_from(unshield, index, HEADER_SUFFIX, &header) &&
+  if (!file)
+    return false;
+
+  has_descriptor = unshield_read_common_header_from(unshield, file, &cabinet) &&
+    cabinet.cab_descriptor_size != 0;
+  FCLOSE(unshield, file);
+
+  if (!has_descriptor)
+    return false;
+
+  is_leftover = unshield_read_common_header_from(unshield, header_file, &header) &&
     cabinet.version != header.version;
+  unshield_fseek(unshield, header_file, 0, SEEK_SET);
+
+  return is_leftover;
 }
 
 /**
@@ -503,7 +510,7 @@ static bool unshield_read_headers(Unshield* unshield, int version)/*{{{*/
     FILE* file = unshield_fopen_for_reading(unshield, i, HEADER_SUFFIX);
     bool has_header_file = file != NULL;
 
-    if (file && unshield_is_leftover_header(unshield, i))
+    if (file && unshield_is_leftover_header(unshield, i, file))
     {
       unshield_warning("Ignoring .hdr file %i, because .cab file %i has its own header", i, i);
       FCLOSE(unshield, file);

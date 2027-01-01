@@ -28,6 +28,6 @@ make_cabinet(5)
 check(5 data1.cab)
 check(5 data1.hdr)
 
-# Without a descriptor in the .cab file, the .hdr file is needed
-make_cabinet(6 volume)
+# Without a descriptor in the .cab file, the .hdr file is needed, also if the versions differ
+make_cabinet(5 volume)
 check(6 data1.cab)
