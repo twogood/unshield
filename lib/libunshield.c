@@ -450,6 +450,46 @@ static void unshield_header_destroy(Header* header)
   free(header);
 }
 
+static bool unshield_read_common_header_from(Unshield* unshield, FILE* file, CommonHeader* common)
+{
+  uint8_t data[COMMON_HEADER_SIZE];
+  uint8_t* p = data;
+
+  /* Check the signature here to not report an error */
+  return unshield_fread(unshield, data, 1, sizeof(data), file) == sizeof(data) &&
+    READ_UINT32(data) == CAB_SIGNATURE &&
+    unshield_read_common_header(&p, common);
+}
+
+/**
+  Check if an open .hdr file is left over from another build: the .cab file has
+  its own cabinet descriptor, and was made by another version of InstallShield
+ */
+static bool unshield_is_leftover_header(Unshield* unshield, int index, FILE* header_file)
+{
+  CommonHeader cabinet;
+  CommonHeader header;
+  bool has_descriptor;
+  bool is_leftover;
+  FILE* file = unshield_fopen_for_reading(unshield, index, CABINET_SUFFIX);
+
+  if (!file)
+    return false;
+
+  has_descriptor = unshield_read_common_header_from(unshield, file, &cabinet) &&
+    cabinet.cab_descriptor_size != 0;
+  FCLOSE(unshield, file);
+
+  if (!has_descriptor)
+    return false;
+
+  is_leftover = unshield_read_common_header_from(unshield, header_file, &header) &&
+    cabinet.version != header.version;
+  unshield_fseek(unshield, header_file, 0, SEEK_SET);
+
+  return is_leftover;
+}
+
 /**
   Read all header files
  */
@@ -469,7 +509,15 @@ static bool unshield_read_headers(Unshield* unshield, int version)/*{{{*/
   {
     FILE* file = unshield_fopen_for_reading(unshield, i, HEADER_SUFFIX);
     bool has_header_file = file != NULL;
-    
+
+    if (file && unshield_is_leftover_header(unshield, i, file))
+    {
+      unshield_warning("Ignoring .hdr file %i, because .cab file %i has its own header", i, i);
+      FCLOSE(unshield, file);
+      file = NULL;
+      has_header_file = false;
+    }
+
     if (file)
     {
       unshield_trace("Reading header from .hdr file %i.", i);
@@ -477,7 +525,7 @@ static bool unshield_read_headers(Unshield* unshield, int version)/*{{{*/
     }
     else
     {
-      unshield_trace("Could not open .hdr file %i. Reading header from .cab file %i instead.", 
+      unshield_trace("No .hdr file %i to use. Reading header from .cab file %i instead.",
           i, i);
       file = unshield_fopen_for_reading(unshield, i, CABINET_SUFFIX);
     }

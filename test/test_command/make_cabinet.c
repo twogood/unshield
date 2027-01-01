@@ -86,7 +86,9 @@ int main(int argc, char** argv)
     }
   }
 
-  if (argc == 3) /* damage b.txt */
+  if (argc == 3 && strcmp(argv[2], "volume") == 0) /* the descriptor is in a .hdr file */
+    put32(data + 16, 0);
+  else if (argc == 3) /* damage b.txt */
     data[SIZE + 5] ^= 1;
 
   file = fopen("data1.cab", "wb");

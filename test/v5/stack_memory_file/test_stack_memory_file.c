@@ -44,6 +44,8 @@ void *stack_memory_fopen(const char *filename, const char *modes, void *userdata
       if (file->opened)
         return NULL;
       userdata_stack_memory->opened = true;
+      file->opened = true;
+      file->current_pointer = 0;
       return file;
     }
   }
