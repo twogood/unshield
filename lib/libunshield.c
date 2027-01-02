@@ -112,10 +112,15 @@ int unshield_fseek(Unshield* unshield, void* file, int64_t offset, int whence)
 
 int64_t unshield_ftell(Unshield* unshield, void* file)
 {
+  int64_t position;
+
   if (unshield->io_callbacks == &unshield_default_io_callbacks)
     return unshield_native_ftell(file);
 
-  return unshield->io_callbacks->ftell(file, unshield->io_userdata);
+  position = unshield->io_callbacks->ftell(file, unshield->io_userdata);
+
+  /* From 2 GB to 4 GB, a long int of 32 bits is negative. But -1 is an error. */
+  return position < -1 ? position + (INT64_C(1) << 32) : position;
 }
 
 /**

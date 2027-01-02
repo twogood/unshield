@@ -832,8 +832,6 @@ static UnshieldReader* unshield_reader_create_external(/*{{{*/
     }
 
     file_size = unshield_fsize(unshield, reader->volume_file);
-    if (file_size < -1)
-        file_size += 1LL << 32; /* a file of 2 GB or more, if a callback returns 32 bits */
     missing = (long long)file_descriptor->compressed_size - file_size;
 
     /* Files are often stored as they are, also when they are marked as compressed.
