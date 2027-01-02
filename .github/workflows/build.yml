@@ -80,7 +80,7 @@ jobs:
       run: cmake --build build
 
     - name: Test
-      run: ctest --test-dir build --output-on-failure ${{ github.event_name == 'pull_request' && '-LE slow' || '' }}
+      run: ctest --test-dir build --output-on-failure
 
     - name: Install
       run: cmake --install build --strip --prefix install

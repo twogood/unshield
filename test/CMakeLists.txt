@@ -36,7 +36,7 @@ target_link_libraries(test_large_cabinet PRIVATE libunshield)
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/large_cabinet ${CMAKE_CURRENT_BINARY_DIR}/large_file)
 add_test(NAME large_cabinet COMMAND test_large_cabinet
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/large_cabinet)
-# Reads more than 4 GB, which can take minutes. CI skips the label "slow" in pull requests.
+# Reads more than 4 GB, which takes minutes with MSVC. CI skips the label "slow" there in pull requests.
 add_test(NAME large_file COMMAND test_large_cabinet slow
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/large_file)
 set_tests_properties(large_file PROPERTIES LABELS slow)
