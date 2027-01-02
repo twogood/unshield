@@ -40,7 +40,7 @@ jobs:
       run: cmake --build build --config ${{ matrix.build-type }} --parallel
 
     - name: Test
-      run: ctest --test-dir build --build-config ${{ matrix.build-type }} --output-on-failure
+      run: ctest --test-dir build --build-config ${{ matrix.build-type }} --output-on-failure ${{ github.event_name == 'pull_request' && '-LE slow' || '' }}
 
     - name: Install
       run: cmake --install build --strip --prefix install

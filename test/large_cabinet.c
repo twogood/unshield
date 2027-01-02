@@ -1,6 +1,8 @@
 /*
  * Files that start after 2 GB or 4 GB in a cabinet, and a file that is larger
  * than 4 GB. Almost all of the cabinet is a hole, so it uses little disk space.
+ *
+ * With the argument "slow", only the file that is larger than 4 GB is tested.
  */
 #include <libunshield.h>
 #include <dirent.h>
@@ -242,7 +244,7 @@ static struct dirent* my_readdir(void* dir, void* userdata)
   return readdir(dir);
 }
 
-int main(void)
+int main(int argc, char** argv)
 {
   static const UnshieldIoCallbacks callbacks =
   {
@@ -250,6 +252,7 @@ int main(void)
     .fread = my_fread, .fwrite = my_fwrite, .fclose = my_fclose,
     .opendir = my_opendir, .closedir = my_closedir, .readdir = my_readdir
   };
+  const bool is_slow = argc > 1 && strcmp(argv[1], "slow") == 0;
   Unshield* unshield;
 
 #ifndef _WIN32
@@ -259,19 +262,28 @@ int main(void)
 
   make_header();
 
-  make_volumes(false);
-  unshield = unshield_open2("data1.cab", &callbacks, NULL);
-  CHECK(unshield != NULL);
-  check_file(unshield, AFTER_2_GB, text, 10);
-  unshield_close(unshield);
+  if (!is_slow)
+  {
+    make_volumes(false);
+    unshield = unshield_open2("data1.cab", &callbacks, NULL);
+    CHECK(unshield != NULL);
+    check_file(unshield, AFTER_2_GB, text, 10);
+    unshield_close(unshield);
+  }
 
   make_volumes(true);
   unshield = unshield_open("data1.cab");
   CHECK(unshield != NULL);
-  check_file(unshield, AFTER_2_GB, text, 10);
-  check_file(unshield, AFTER_4_GB, text + 10, 10);
-  check_file(unshield, SPLIT, text + 20, 5);
-  CHECK(unshield_file_save(unshield, LARGE, NULL));
+  if (is_slow)
+  {
+    CHECK(unshield_file_save(unshield, LARGE, NULL));
+  }
+  else
+  {
+    check_file(unshield, AFTER_2_GB, text, 10);
+    check_file(unshield, AFTER_4_GB, text + 10, 10);
+    check_file(unshield, SPLIT, text + 20, 5);
+  }
   unshield_close(unshield);
 
   CHECK(remove("data1.cab") == 0);

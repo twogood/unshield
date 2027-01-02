@@ -87,11 +87,17 @@ static UnshieldIoCallbacks unshield_default_io_callbacks = {
   .readdir = unshield_default_readdir,
 };
 
+#define MAX_OFFSET (INT64_C(1) << 42)
+
 /** The callbacks use long int, which has 32 bits on Windows. So do not use them for our own files. */
 int unshield_fseek(Unshield* unshield, void* file, int64_t offset, int whence)
 {
   if (unshield->io_callbacks == &unshield_default_io_callbacks)
     return unshield_native_fseek(file, offset, whence);
+
+  /* A damaged cabinet can contain any offset. Do not take billions of steps to get there. */
+  if (offset > MAX_OFFSET)
+    return -1;
 
   /* Move in steps that fit */
   while (offset > LONG_MAX)
