@@ -15,11 +15,6 @@
 #include <sys/param.h>    /* for MIN(a,b) */
 #endif
 
-#ifdef _WIN32
-#define fseek _fseeki64
-#define ftell _ftelli64
-#endif
-
 #ifndef MIN /* missing in some platforms */
 #define MIN(a,b) (((a)<(b))?(a):(b))
 #endif
@@ -338,12 +333,17 @@ typedef struct
   int               volume;
   FILE*             volume_file;
   VolumeHeader      volume_header;
-  unsigned          volume_bytes_left;
+  uint64_t          volume_bytes_left;
   unsigned          obfuscation_offset;
   bool              is_compressed; /* the flag of the file can be wrong */
   bool              is_external;    /* the file is next to the cabinet, not in a volume */
   unsigned          missing_marker_bytes; /* the file ends without this part of END_OF_CHUNK */
 } UnshieldReader;
+
+static uint64_t get_u64(uint32_t low, uint32_t high)
+{
+  return (uint64_t)high << 32 | low;
+}
 
 static bool unshield_reader_open_volume(UnshieldReader* reader, int volume)/*{{{*/
 {
@@ -493,11 +493,12 @@ next_volume:
   if (reader->file_descriptor->flags & UNSHIELD_FILE_SPLIT)
   {   
 #if VERBOSE
-    unshield_trace(/*"Total bytes left = 0x08%x, "*/"previous data offset = 0x08%x",
-        /*total_bytes_left, */data_offset); 
+    unshield_trace(/*"Total bytes left = 0x08%x, "*/"previous data offset = 0x%08llx",
+        /*total_bytes_left, */(unsigned long long)data_offset);
 #endif
 
-    if (reader->index == reader->volume_header.last_file_index && reader->volume_header.last_file_offset != 0x7FFFFFFF)
+    if (reader->index == reader->volume_header.last_file_index &&
+        get_u64(reader->volume_header.last_file_offset, reader->volume_header.last_file_offset_high) != 0x7FFFFFFF)
     {
       /* can be first file too... */
 #if VERBOSE
@@ -505,9 +506,9 @@ next_volume:
           reader->index, volume);
 #endif
 
-      data_offset                   = reader->volume_header.last_file_offset;
-      volume_bytes_left_expanded    = reader->volume_header.last_file_size_expanded;
-      volume_bytes_left_compressed  = reader->volume_header.last_file_size_compressed;
+      data_offset                   = get_u64(reader->volume_header.last_file_offset, reader->volume_header.last_file_offset_high);
+      volume_bytes_left_expanded    = get_u64(reader->volume_header.last_file_size_expanded, reader->volume_header.last_file_size_expanded_high);
+      volume_bytes_left_compressed  = get_u64(reader->volume_header.last_file_size_compressed, reader->volume_header.last_file_size_compressed_high);
     }
     else if (reader->index == reader->volume_header.first_file_index)
     {
@@ -516,9 +517,9 @@ next_volume:
           reader->index, volume);
 #endif
 
-      data_offset                   = reader->volume_header.first_file_offset;
-      volume_bytes_left_expanded    = reader->volume_header.first_file_size_expanded;
-      volume_bytes_left_compressed  = reader->volume_header.first_file_size_compressed;
+      data_offset                   = get_u64(reader->volume_header.first_file_offset, reader->volume_header.first_file_offset_high);
+      volume_bytes_left_expanded    = get_u64(reader->volume_header.first_file_size_expanded, reader->volume_header.first_file_size_expanded_high);
+      volume_bytes_left_compressed  = get_u64(reader->volume_header.first_file_size_compressed, reader->volume_header.first_file_size_compressed_high);
     }
     else
     {
@@ -527,8 +528,8 @@ next_volume:
     }
 
 #if VERBOSE
-    unshield_trace("Will read 0x%08x bytes from offset 0x%08x",
-        volume_bytes_left_compressed, data_offset);
+    unshield_trace("Will read 0x%08llx bytes from offset 0x%08llx",
+        (unsigned long long)volume_bytes_left_compressed, (unsigned long long)data_offset);
 #endif
   }
   else
@@ -582,8 +583,8 @@ static bool unshield_reader_read(UnshieldReader* reader, void* buffer, size_t si
   size_t bytes_left = size;
 
 #if VERBOSE >= 3
-    unshield_trace("unshield_reader_read start: bytes_left = 0x%x, volume_bytes_left = 0x%x", 
-        bytes_left, reader->volume_bytes_left);
+    unshield_trace("unshield_reader_read start: bytes_left = 0x%llx, volume_bytes_left = 0x%llx",
+        (unsigned long long)bytes_left, (unsigned long long)reader->volume_bytes_left);
 #endif
 
   for (;;)
@@ -591,11 +592,12 @@ static bool unshield_reader_read(UnshieldReader* reader, void* buffer, size_t si
     /* 
        Read as much as possible from this volume
      */
-    size_t bytes_to_read = MIN(bytes_left, reader->volume_bytes_left);
+    size_t bytes_to_read = (size_t)MIN(bytes_left, reader->volume_bytes_left);
 
 #if VERBOSE >= 3
-    unshield_trace("Trying to read 0x%x bytes from offset %08x in volume %i", 
-        bytes_to_read, unshield_ftell(reader->unshield, reader->volume_file), reader->volume);
+    unshield_trace("Trying to read 0x%llx bytes from offset %08llx in volume %i",
+        (unsigned long long)bytes_to_read,
+        (unsigned long long)unshield_ftell(reader->unshield, reader->volume_file), reader->volume);
 #endif
     if (bytes_to_read == 0)
     {
@@ -615,10 +617,10 @@ static bool unshield_reader_read(UnshieldReader* reader, void* buffer, size_t si
 
     if (bytes_to_read != unshield_fread(reader->unshield, p, 1, bytes_to_read, reader->volume_file))
     {
-      unshield_error("Failed to read 0x%08x bytes of file %i (%s) from volume %i. Current offset = 0x%08x",
-          bytes_to_read, reader->index, 
+      unshield_error("Failed to read 0x%08llx bytes of file %i (%s) from volume %i. Current offset = 0x%08llx",
+          (unsigned long long)bytes_to_read, reader->index,
           get_name_for_message(reader->unshield, reader->index), reader->volume,
-          unshield_ftell(reader->unshield, reader->volume_file));
+          (unsigned long long)unshield_ftell(reader->unshield, reader->volume_file));
       goto exit;
     }
 
@@ -626,8 +628,8 @@ static bool unshield_reader_read(UnshieldReader* reader, void* buffer, size_t si
     reader->volume_bytes_left -= bytes_to_read;
 
 #if VERBOSE >= 3
-    unshield_trace("bytes_left = %i, volume_bytes_left = %i", 
-        bytes_left, reader->volume_bytes_left);
+    unshield_trace("bytes_left = %llu, volume_bytes_left = %llu",
+        (unsigned long long)bytes_left, (unsigned long long)reader->volume_bytes_left);
 #endif
 
     if (!bytes_left)
@@ -745,8 +747,8 @@ static bool can_be_inflated(Unshield* unshield, FILE* file, const FileDescriptor
     bool is_end_reached = false;
     bool result = false;
 
-    if (bytes_left < sizeof(tail) || bytes_left > LONG_MAX ||
-        unshield_fseek(unshield, file, (long)(bytes_left - sizeof(tail)), SEEK_SET) != 0 ||
+    if (bytes_left < sizeof(tail) || bytes_left > INT64_MAX ||
+        unshield_fseek(unshield, file, (int64_t)(bytes_left - sizeof(tail)), SEEK_SET) != 0 ||
         sizeof(tail) != unshield_fread(unshield, tail, 1, sizeof(tail), file) ||
         memcmp(tail, END_OF_CHUNK, sizeof(tail)) != 0 ||
         unshield_fseek(unshield, file, 0, SEEK_SET) != 0)
@@ -831,7 +833,7 @@ static UnshieldReader* unshield_reader_create_external(/*{{{*/
 
     file_size = unshield_fsize(unshield, reader->volume_file);
     if (file_size < -1)
-        file_size += 1LL << 32; /* a file of 2 GB or more, where long has 32 bits */
+        file_size += 1LL << 32; /* a file of 2 GB or more, if a callback returns 32 bits */
     missing = (long long)file_descriptor->compressed_size - file_size;
 
     /* Files are often stored as they are, also when they are marked as compressed.
@@ -862,7 +864,7 @@ static UnshieldReader* unshield_reader_create_external(/*{{{*/
         /* Normally the compressed data ends with an end of chunk marker, but it
            can miss a part of it. This seems to happen for small files, where
            both sizes are almost the same. */
-        reader->volume_bytes_left = (unsigned)file_size;
+        reader->volume_bytes_left = (uint64_t)file_size;
         reader->missing_marker_bytes = (unsigned)MIN((long long)sizeof(END_OF_CHUNK), missing);
     }
     else {
@@ -949,8 +951,8 @@ bool unshield_file_save (Unshield* unshield, int index, const char* filename)/*{
   FILE* output = NULL;
   unsigned char* input_buffer   = (unsigned char*)malloc(BUFFER_SIZE+1);
   unsigned char* output_buffer  = (unsigned char*)malloc(BUFFER_SIZE);
-  unsigned int bytes_left;
-  uLong total_written = 0;
+  uint64_t bytes_left;
+  uint64_t total_written = 0;
   UnshieldReader* reader = NULL;
   FileDescriptor* file_descriptor;
 
@@ -1070,8 +1072,8 @@ bool unshield_file_save (Unshield* unshield, int index, const char* filename)/*{
 
       if (Z_OK != result)
       {
-        unshield_error("Decompression failed with code %i. bytes_to_read=%i, volume_bytes_left=%i, volume=%i, read_bytes=%i", 
-            result, bytes_to_read, reader->volume_bytes_left, file_descriptor->volume, read_bytes);
+        unshield_error("Decompression failed with code %i. bytes_to_read=%i, volume_bytes_left=%llu, volume=%i, read_bytes=%i",
+            result, bytes_to_read, (unsigned long long)reader->volume_bytes_left, file_descriptor->volume, read_bytes);
         if (result == Z_DATA_ERROR)
         {
           unshield_error("HINT: Try unshield_file_save_old() or -O command line parameter!");
@@ -1123,8 +1125,8 @@ bool unshield_file_save (Unshield* unshield, int index, const char* filename)/*{
 
   if (file_descriptor->expanded_size != total_written)
   {
-    unshield_error("Expanded size expected to be %i, but was %i", 
-        file_descriptor->expanded_size, total_written);
+    unshield_error("Expanded size expected to be %llu, but was %llu",
+        (unsigned long long)file_descriptor->expanded_size, (unsigned long long)total_written);
     goto exit;
   }
 
@@ -1213,7 +1215,7 @@ bool unshield_file_save_raw(Unshield* unshield, int index, const char* filename)
   FILE* output = NULL;
   unsigned char* input_buffer   = (unsigned char*)malloc(BUFFER_SIZE);
   unsigned char* output_buffer  = (unsigned char*)malloc(BUFFER_SIZE);
-  unsigned int bytes_left;
+  uint64_t bytes_left;
   UnshieldReader* reader = NULL;
   FileDescriptor* file_descriptor;
 
@@ -1318,10 +1320,10 @@ typedef enum
   CHUNKS_OLD
 } ChunkFormat;
 
-static ChunkFormat unshield_detect_chunk_format(Unshield* unshield, FILE* file, long offset, long size)/*{{{*/
+static ChunkFormat unshield_detect_chunk_format(Unshield* unshield, FILE* file, int64_t offset, int64_t size)/*{{{*/
 {
   uint8_t tail[sizeof(END_OF_CHUNK)];
-  long position = 0;
+  int64_t position = 0;
   bool is_new;
   bool is_old;
 
@@ -1338,13 +1340,13 @@ static ChunkFormat unshield_detect_chunk_format(Unshield* unshield, FILE* file, 
     if (chunk_size == 0)
       break;
 
-    position += (long)sizeof(p) + chunk_size;
+    position += (int64_t)sizeof(p) + chunk_size;
   }
 
   is_new = position == size;
 
-  if (size < (long)sizeof(tail) ||
-      unshield_fseek(unshield, file, offset + size - (long)sizeof(tail), SEEK_SET) != 0 ||
+  if (size < (int64_t)sizeof(tail) ||
+      unshield_fseek(unshield, file, offset + size - (int64_t)sizeof(tail), SEEK_SET) != 0 ||
       sizeof(tail) != unshield_fread(unshield, tail, 1, sizeof(tail), file))
     return is_new ? CHUNKS_NEW : CHUNKS_UNKNOWN;
 
@@ -1391,11 +1393,11 @@ bool unshield_is_old_compression(Unshield* unshield)/*{{{*/
       external = true;
     /* Opening the volume can reveal that the file is split. */
     else if ((fd->flags & UNSHIELD_FILE_COMPRESSED) && !(fd->flags & UNSHIELD_FILE_SPLIT) &&
-        fd->compressed_size && volume_size <= LONG_MAX &&
+        fd->compressed_size &&
         (long long)fd->data_offset < volume_size &&
         (long long)fd->compressed_size <= volume_size - (long long)fd->data_offset)
       format = unshield_detect_chunk_format(unshield, reader->volume_file,
-          (long)fd->data_offset, (long)fd->compressed_size);
+          (int64_t)fd->data_offset, (int64_t)fd->compressed_size);
 
     unshield_reader_destroy(reader);
 
@@ -1420,10 +1422,10 @@ static bool unshield_inflate_old(/*{{{*/
     unsigned char* output_buffer,  /* BUFFER_SIZE bytes */
     FILE* output,
     const char* filename,
-    uLong* total_written)
+    uint64_t* total_written)
 {
   Unshield* unshield = reader->unshield;
-  uLong bytes_left = reader->file_descriptor->expanded_size;
+  uint64_t bytes_left = reader->file_descriptor->expanded_size;
   bool success = false;
   z_stream stream;
   int result;
@@ -1456,8 +1458,8 @@ static bool unshield_inflate_old(/*{{{*/
     {
       if (reader->volume_bytes_left == 0 && !unshield_reader_open_volume(reader, reader->volume + 1))
       {
-        unshield_error("Failed to open volume %i to read %lu more bytes",
-            reader->volume + 1, bytes_left);
+        unshield_error("Failed to open volume %i to read %llu more bytes",
+            reader->volume + 1, (unsigned long long)bytes_left);
         goto exit;
       }
 
@@ -1487,8 +1489,8 @@ static bool unshield_inflate_old(/*{{{*/
     size = BUFFER_SIZE - stream.avail_out;
     if (size > bytes_left)
     {
-      unshield_error("File %i (%s) is larger than the expected %u bytes", reader->index,
-          get_name_for_message(unshield, reader->index), (unsigned)reader->file_descriptor->expanded_size);
+      unshield_error("File %i (%s) is larger than the expected %llu bytes", reader->index,
+          get_name_for_message(unshield, reader->index), (unsigned long long)reader->file_descriptor->expanded_size);
       goto exit;
     }
 
@@ -1519,8 +1521,8 @@ bool unshield_file_save_old(Unshield* unshield, int index, const char* filename)
   FILE* output = NULL;
   unsigned char* input_buffer   = (unsigned char*)malloc(BUFFER_SIZE);
   unsigned char* output_buffer  = (unsigned char*)malloc(BUFFER_SIZE);
-  unsigned int bytes_left;
-  uLong total_written = 0;
+  uint64_t bytes_left;
+  uint64_t total_written = 0;
   UnshieldReader* reader = NULL;
   bool is_external;
   FileDescriptor* file_descriptor;
@@ -1607,8 +1609,8 @@ bool unshield_file_save_old(Unshield* unshield, int index, const char* filename)
 
     if (reader->volume_bytes_left == 0 && !unshield_reader_open_volume(reader, reader->volume + 1))
     {
-      unshield_error("Failed to open volume %i to read %i more bytes",
-                     reader->volume + 1, bytes_left);
+      unshield_error("Failed to open volume %i to read %llu more bytes",
+                     reader->volume + 1, (unsigned long long)bytes_left);
       goto exit;
     }
 
@@ -1636,8 +1638,8 @@ bool unshield_file_save_old(Unshield* unshield, int index, const char* filename)
 
   if (file_descriptor->expanded_size != total_written)
   {
-    unshield_error("Expanded size expected to be %i, but was %i", 
-        file_descriptor->expanded_size, total_written);
+    unshield_error("Expanded size expected to be %llu, but was %llu",
+        (unsigned long long)file_descriptor->expanded_size, (unsigned long long)total_written);
     goto exit;
   }
 
