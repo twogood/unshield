@@ -31,6 +31,14 @@ add_test(NAME files_next_to_cabinet COMMAND test_files_next_to_cabinet
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/files_next_to_cabinet)
 set_property(TEST files_next_to_cabinet PROPERTY ENVIRONMENT_MODIFICATION PATH=path_list_append:$<TARGET_RUNTIME_DLL_DIRS:test_files_next_to_cabinet>)
 
+add_executable(test_large_cabinet large_cabinet.c)
+target_link_libraries(test_large_cabinet PRIVATE libunshield)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/large_cabinet)
+add_test(NAME large_cabinet COMMAND test_large_cabinet
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/large_cabinet)
+set_tests_properties(large_cabinet PROPERTIES SKIP_RETURN_CODE 77)
+set_property(TEST large_cabinet PROPERTY ENVIRONMENT_MODIFICATION PATH=path_list_append:$<TARGET_RUNTIME_DLL_DIRS:test_large_cabinet>)
+
 add_executable(test_setup_exe setup_exe.c)
 target_link_libraries(test_setup_exe PRIVATE libunshield)
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/setup_exe)
