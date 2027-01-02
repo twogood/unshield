@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ${{ matrix.platform.os }}
@@ -29,6 +33,19 @@ jobs:
         - { name: dynamic, value: OFF, triplet_suffix: '' }
     steps:
     - uses: actions/checkout@v7
+
+    # vcpkg itself checks that a cached package fits the compiler and the version.
+    # A new runner image can have other versions of them, so save a new cache then.
+    - name: Get version of the runner image
+      id: image
+      run: echo "version=$env:ImageVersion" >> $env:GITHUB_OUTPUT
+
+    - name: Cache Windows dependencies
+      uses: actions/cache@v6
+      with:
+        path: ~/AppData/Local/vcpkg/archives
+        key: vcpkg-${{ matrix.platform.name }}-${{ matrix.build-static.name }}-${{ steps.image.outputs.version }}
+        restore-keys: vcpkg-${{ matrix.platform.name }}-${{ matrix.build-static.name }}-
 
     - name: Setup Windows dependencies
       run: c:\vcpkg\vcpkg.exe install openssl zlib --triplet ${{ matrix.platform.triplet }}${{ matrix.build-static.triplet_suffix }}
