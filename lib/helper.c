@@ -172,7 +172,7 @@ long long unshield_fsize(Unshield* unshield, FILE* file)
 {
   long long result;
   long long previous = unshield_ftell(unshield, file);
-  unshield_fseek(unshield, file, 0L, SEEK_END);
+  unshield_fseek(unshield, file, 0, SEEK_END);
   result = unshield_ftell(unshield, file);
   unshield_fseek(unshield, file, previous, SEEK_SET);
   return result;

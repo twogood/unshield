@@ -31,6 +31,18 @@ add_test(NAME files_next_to_cabinet COMMAND test_files_next_to_cabinet
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/files_next_to_cabinet)
 set_property(TEST files_next_to_cabinet PROPERTY ENVIRONMENT_MODIFICATION PATH=path_list_append:$<TARGET_RUNTIME_DLL_DIRS:test_files_next_to_cabinet>)
 
+add_executable(test_large_cabinet large_cabinet.c)
+target_link_libraries(test_large_cabinet PRIVATE libunshield)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/large_cabinet ${CMAKE_CURRENT_BINARY_DIR}/large_file)
+add_test(NAME large_cabinet COMMAND test_large_cabinet
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/large_cabinet)
+# Reads more than 4 GB, which takes minutes with MSVC. CI skips the label "slow" there in pull requests.
+add_test(NAME large_file COMMAND test_large_cabinet slow
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/large_file)
+set_tests_properties(large_file PROPERTIES LABELS slow)
+set_tests_properties(large_cabinet large_file PROPERTIES SKIP_RETURN_CODE 77)
+set_property(TEST large_cabinet large_file PROPERTY ENVIRONMENT_MODIFICATION PATH=path_list_append:$<TARGET_RUNTIME_DLL_DIRS:test_large_cabinet>)
+
 add_executable(test_setup_exe setup_exe.c)
 target_link_libraries(test_setup_exe PRIVATE libunshield)
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/setup_exe)

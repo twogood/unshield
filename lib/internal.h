@@ -114,15 +114,8 @@ static inline void* unshield_fopen(Unshield* unshield, const char *filename, con
     return unshield->io_callbacks->fopen(filename, modes, unshield->io_userdata);
 }
 
-static inline int unshield_fseek(Unshield* unshield, void *file, long int offset, int whence)
-{
-    return unshield->io_callbacks->fseek(file, offset, whence, unshield->io_userdata);
-}
-
-static inline long int unshield_ftell(Unshield* unshield, void *file)
-{
-    return unshield->io_callbacks->ftell(file, unshield->io_userdata);
-}
+int unshield_fseek(Unshield* unshield, void* file, int64_t offset, int whence);
+int64_t unshield_ftell(Unshield* unshield, void* file);
 
 static inline size_t unshield_fread(Unshield* unshield, void *ptr, size_t size, size_t n, void *file)
 {
